@@ -6,6 +6,8 @@
 
 - [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `Cap::VmTypes`
   for `KVM_CAP_VM_TYPES`.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `TdxExit` and
+  `VcpuExit::Tdx` on x86_64.
 
 ## v0.25.1
 
