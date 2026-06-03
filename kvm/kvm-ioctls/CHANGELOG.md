@@ -8,6 +8,8 @@
   for `KVM_CAP_VM_TYPES`.
 - [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `TdxExit` and
   `VcpuExit::Tdx` on x86_64.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added unsafe
+  `VmFd::encrypt_op_tdx` and `VcpuFd::encrypt_op_tdx` methods on x86_64.
 
 ## v0.25.1
 
