@@ -9,6 +9,8 @@
   gained `arm_sea`, `snp_req_certs`, and `tdx` on all three architectures.
 - [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added raw bitfield
   accessors for the x86_64 I/O APIC redirection table.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `TdxCapabilities`
+  and `TdxInitVm` FAM wrappers on x86_64.
 
 ### Changed
 
