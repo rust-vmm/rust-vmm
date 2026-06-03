@@ -8,6 +8,8 @@
   `VmFd::get_dirty_log_into`, which writes the dirty log into a buffer the
   caller passes in, so a caller that keeps the buffer does not allocate on every
   call.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `Cap::VmTypes`
+  for `KVM_CAP_VM_TYPES`.
 
 ## v0.25.1
 
