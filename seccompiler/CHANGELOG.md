@@ -1,5 +1,11 @@
 # Upcoming Release
 
+## Added
+- [[#105]](https://github.com/rust-vmm/rust-vmm/pull/105): Add
+  `apply_filter_with_listener` to install a filter with
+  `SECCOMP_FILTER_FLAG_NEW_LISTENER` and return the listener file descriptor,
+  enabling the use of `SeccompAction::UserNotif`.
+
 ## Changed
 - [[#176]](https://github.com/rust-vmm/rust-vmm/pull/176): Update
   `syscall_tables` from v6.18 kernel source
