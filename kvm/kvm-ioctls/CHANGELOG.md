@@ -4,6 +4,8 @@
 
 ### Added
 
+- [[#178]](https://github.com/rust-vmm/rust-vmm/pull/178) Added support for
+  `KVM_REINJECT_CONTROL` vm ioctl on x86_64.
 - [[#218]](https://github.com/rust-vmm/rust-vmm/pull/218) Add
   `VmFd::get_dirty_log_into`, which writes the dirty log into a buffer the
   caller passes in, so a caller that keeps the buffer does not allocate on every
