@@ -13,9 +13,16 @@
 //! This implementation is mmap-ing the memory of the guest into the current process.
 
 use std::borrow::Borrow;
+use std::io;
 use std::ops::Deref;
+use std::os::fd::OwnedFd;
 use std::result;
 use std::sync::Arc;
+
+#[cfg(all(feature = "xen", target_family = "unix"))]
+use std::fs::File;
+#[cfg(all(feature = "xen", target_family = "unix"))]
+use std::os::fd::AsRawFd;
 
 use crate::address::Address;
 use crate::bitmap::{Bitmap, BS};
@@ -199,20 +206,17 @@ pub type GuestMemoryMmap<B = ()> = GuestRegionCollection<GuestRegionMmap<B>>;
 #[cfg(any(all(feature = "xen", target_family = "unix"), target_os = "linux"))]
 /// An extension for `GuestMemoryMmap` providing a way to share handles to guest memory.
 pub trait GuestMemoryExportExt {
+    type Handle;
     /// Creates a shareable OS-level handle (such as a DMA-BUF) for a given subset
     /// of the address space, if supported.
-    fn get_os_handle(
-        &self,
-        iovecs: &[(GuestAddress, usize)],
-    ) -> guest_memory::Result<SharedOsHandle>;
+    fn get_os_handle(&self, iovecs: &[(GuestAddress, usize)])
+        -> guest_memory::Result<Self::Handle>;
 }
 
 #[cfg(all(feature = "xen", target_family = "unix"))]
 impl<B: Bitmap> GuestMemoryExportExt for GuestMemoryMmap<B> {
-    fn get_os_handle(
-        &self,
-        iovecs: &[(GuestAddress, usize)],
-    ) -> guest_memory::Result<SharedOsHandle> {
+    type Handle = xen::DmaBuf;
+    fn get_os_handle(&self, iovecs: &[(GuestAddress, usize)]) -> guest_memory::Result<xen::DmaBuf> {
         use guest_memory::GuestMemoryBackend;
         // On Xen, there's only one region which has different internal type per backend used
         let addr = iovecs
@@ -242,10 +246,8 @@ static UDMABUF_DRIVER: OnceLock<Option<UdmabufDriver>> = OnceLock::new();
 
 #[cfg(all(not(feature = "xen"), target_os = "linux"))]
 impl GuestMemoryExportExt for GuestMemoryMmap {
-    fn get_os_handle(
-        &self,
-        iovecs: &[(GuestAddress, usize)],
-    ) -> guest_memory::Result<SharedOsHandle> {
+    type Handle = RawFd;
+    fn get_os_handle(&self, iovecs: &[(GuestAddress, usize)]) -> guest_memory::Result<RawFd> {
         UDMABUF_DRIVER
             .get_or_init(|| UdmabufDriver::new().ok())
             .as_ref()
