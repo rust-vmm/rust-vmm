@@ -9,11 +9,13 @@
 
 use bitflags::bitflags;
 use libc::{c_int, c_void, _SC_PAGESIZE, MAP_SHARED};
+use std::fs::File;
 use std::os::fd::RawFd;
 use std::{
     io, mem::size_of, os::fd::OwnedFd, os::raw::c_ulong, os::unix::io::AsRawFd,
-    os::unix::io::FromRawFd, ptr::null_mut, result,
+    os::unix::io::FromRawFd, ptr::null_mut, result, sync::Arc,
 };
+use vmm_sys_util::eventfd::EventFd;
 
 use vmm_sys_util::{
     fam::{Error as FamError, FamStruct, FamStructWrapper},
@@ -332,7 +334,7 @@ impl<B: Bitmap> MmapRegion<B> {
         false
     }
 
-    pub(crate) fn export_dma_buf(&self, page_addrs: Vec<u64>) -> Result<OwnedFd> {
+    pub(crate) fn export_dma_buf(&self, page_addrs: Vec<u64>) -> Result<DmaBuf> {
         self.mmap.mmap.export_dma_buf(page_addrs)
     }
 
@@ -522,7 +524,7 @@ fn validate_file(file_offset: &Option<FileOffset>) -> Result<(i32, u64)> {
 trait MmapXenTrait: std::fmt::Debug {
     fn mmap_slice(&self, addr: *const u8, prot: i32, len: usize) -> Result<MmapXenSlice>;
     fn addr(&self) -> *mut u8;
-    fn export_dma_buf(&self, _page_addrs: Vec<u64>) -> Result<OwnedFd> {
+    fn export_dma_buf(&self, _page_addrs: Vec<u64>) -> Result<DmaBuf> {
         Err(Error::DmaBufNotSupported)
     }
 }
@@ -951,6 +953,40 @@ impl MmapXenGrant {
     }
 }
 
+pub struct DmaBuf {
+    fd: OwnedFd,
+    gntdev: Arc<File>,
+}
+
+impl DmaBuf {
+    pub fn into_buf(self) -> OwnedFd {
+        self.fd
+    }
+
+    pub fn get_release_eventfd(&self) -> io::Result<EventFd> {
+        let eventfd = EventFd::new(libc::EFD_CLOEXEC)?;
+
+        let req = GntDevDmabufExpSetReleaseEventfd {
+            fd: self.fd.as_raw_fd(),
+            eventfd: eventfd.as_raw_fd(),
+        };
+
+        // SAFETY: The ioctl only reads the struct
+        if unsafe {
+            ioctl_with_ref(
+                &*self.gntdev,
+                ioctl_gntdev_dmabuf_exp_set_release_eventfd(),
+                &req,
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        Ok(eventfd)
+    }
+}
+
 impl MmapXenTrait for MmapXenGrant {
     // Maps a slice out of the entire region.
     fn mmap_slice(&self, addr: *const u8, prot: i32, len: usize) -> Result<MmapXenSlice> {
@@ -965,18 +1001,39 @@ impl MmapXenTrait for MmapXenGrant {
         }
     }
 
-    fn export_dma_buf(&self, page_addrs: Vec<u64>) -> Result<OwnedFd> {
+    fn export_dma_buf(&self, page_addrs: Vec<u64>) -> Result<DmaBuf> {
         let wrapper = GntDevDmabufExpFromRefs::new(self.domid, page_addrs)?;
         let reference = wrapper.as_fam_struct_ref();
 
         let ret = unsafe { ioctl_with_ref(self, ioctl_gntdev_dmabuf_exp_from_refs(), reference) };
 
         if ret == 0 {
-            Ok(unsafe { OwnedFd::from_raw_fd(reference.fd as RawFd) })
+            Ok(DmaBuf {
+                fd: unsafe { OwnedFd::from_raw_fd(reference.fd as RawFd) },
+                gntdev: self.file_offset.arc().clone(),
+            })
         } else {
             Err(Error::DmaBufExport(io::Error::last_os_error()))
         }
     }
+}
+
+// include/uapi/xen/gntdev.h: `ioctl_gntdev_dmabuf_exp_set_release_eventfd`
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone)]
+struct GntDevDmabufExpSetReleaseEventfd {
+    fd: i32,
+    eventfd: i32,
+}
+
+// #define IOCTL_GNTDEV_DMABUF_EXP_SET_RELEASE_EVENTFD _IOC(_IOC_NONE, 'G', 13, sizeof(struct ioctl_gntdev_dmabuf_exp_set_release_eventfd))
+fn ioctl_gntdev_dmabuf_exp_set_release_eventfd() -> c_ulong {
+    ioctl_expr(
+        _IOC_NONE,
+        XEN_GNTDEV_TYPE,
+        13,
+        size_of::<GntDevDmabufExpSetReleaseEventfd>() as u32,
+    )
 }
 
 impl Drop for MmapXenGrant {
