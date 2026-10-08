@@ -7,4 +7,5 @@
 /vm-device/ @rust-vmm/gatekeepers
 /vmm-sys-util/ @andreeaflorescu @ShadowCurse
 /vm-memory/ @bonzini @ShadowCurse @XanClic
+/vm-superio/ @andreeaflorescu @lauralt @gsserge @roypat @ShadowCurse
 /vm-virtio/ @andreeaflorescu @stsquad @epilys @stefano-garzarella
