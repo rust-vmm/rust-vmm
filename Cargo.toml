@@ -42,3 +42,5 @@ virtio-device = { version = "0.1.0", path = "vm-virtio/virtio-device" }
 virtio-queue = { version = "0.18.0", path = "vm-virtio/virtio-queue" }
 virtio-queue-ser = { version = "0.14.0", path = "vm-virtio/virtio-queue-ser" }
 vhost = { version = "0.18.1", path = "vhost/vhost" }
+
+zerocopy = { version = "0.8.63", features = ["derive"] }
