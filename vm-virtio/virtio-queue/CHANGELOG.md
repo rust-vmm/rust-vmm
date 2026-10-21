@@ -4,6 +4,15 @@
 
 ## Changed
 
+- \[[#52](https://github.com/rust-vmm/rust-vmm/pull/52)\] Replaced `ByteValued` trait implementations with `zerocopy` traits.
+  Replaced `vm-memory`'s endian types with `zerocopy` equivalents.
+  This reduces the alignment of `RawDescriptor`, `split::Descriptor`,
+  `packed::Descriptor`, `split::VirtqUsedElem`, and `packed::PackedDescEvent`
+  to 1 byte.
+- \[[#52](https://github.com/rust-vmm/rust-vmm/pull/52)\] With the `test-utils`
+  feature, loads and stores through `SplitQueueRing::idx()` now use
+  `Wrapping<u16>` in place of `u16`.
+
 ## Fixed
 
 - [[#149](https://github.com/rust-vmm/rust-vmm/pull/149/)]: Account for the ring
