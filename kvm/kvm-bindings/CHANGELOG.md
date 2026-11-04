@@ -2,6 +2,39 @@
 
 ## Upcoming Release
 
+### Added
+
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added x86_64 TDX
+  definitions and RISC-V CFI and FWFT types. The raw `kvm_run` exit data
+  gained `arm_sea`, `snp_req_certs`, and `tdx` on all three architectures.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added raw bitfield
+  accessors for the x86_64 I/O APIC redirection table.
+
+### Changed
+
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Updated bindings to
+  Linux v7.3.1 on all architectures.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) The x86_64
+  `KVM_X86_REG_TYPE_MSR`, `KVM_X86_REG_TYPE_KVM` and `KVM_REG_GUEST_SSP`
+  constants are taken from the generated bindings and are no longer defined in
+  `one_reg`.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) On x86_64,
+  `kvm_nested_state.data` now exposes `vmx` and `svm` directly.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) `kvm_svm_nested_state_hdr`
+  gained `gpat`, growing from 8 to 16 bytes.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) `kvm_riscv_config`
+  gained `zicbop_block_size`, growing from 56 to 64 bytes.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Changed RISC-V
+  `KVM_DIRTY_LOG_PAGE_OFFSET` from 0 to 64.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Increased the
+  `KVM_DEV_TYPE_MAX`, `KVM_SEV_NR_MAX`, `KVM_RISCV_ISA_EXT_MAX`, and
+  `KVM_RISCV_SBI_EXT_MAX` enum bounds.
+
+### Removed
+
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Removed the arm64
+  `__uint128_t` alias.
+
 ## v0.14.2
 
 ### Added
