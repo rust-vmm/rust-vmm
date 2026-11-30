@@ -21,6 +21,7 @@ while read -r rust_arch clang_target; do
             virtio_mem \
             virtio_mmio \
             virtio_net \
+            virtio_pmem \
             virtio_ring \
             virtio_scsi \
             ; do \
