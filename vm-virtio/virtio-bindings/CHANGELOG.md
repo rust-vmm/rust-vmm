@@ -5,6 +5,7 @@
 - Add virtio-balloon bindings generated from Linux 7.3.
 - Add virtio-console bindings generated from Linux 7.3.
 - Add virtio-iommu bindings generated from Linux 7.3.
+- Add virtio-mem bindings generated from Linux 7.3.
 
 ## Changed
 

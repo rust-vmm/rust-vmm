@@ -18,6 +18,7 @@ while read -r rust_arch clang_target; do
             virtio_ids \
             virtio_input \
             virtio_iommu \
+            virtio_mem \
             virtio_mmio \
             virtio_net \
             virtio_ring \
