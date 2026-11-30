@@ -10,6 +10,7 @@ while read -r rust_arch clang_target; do
     mkdir -p "src/bindings/$rust_arch"
 
     for header in \
+            virtio_balloon \
             virtio_blk \
             virtio_config \
             virtio_gpu \
