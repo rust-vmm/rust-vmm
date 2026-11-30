@@ -1,10 +1,10 @@
-/acpi_tables/ @jiangliu @liuw @rbradford @sboeuf
-/event-manager/ @alexandruag @andreeaflorescu @roypat @ShadowCurse
-/kvm/ @acatangiu @aghecenco @andreeaflorescu @lauralt @sameo @roypat @ShadowCurse
-/linux-loader/ @aghecenco @sameo @rbradford @roypat @andreitraistaru @ShadowCurse
-/seccompiler/ @alindima @petreeftime
-/vm-allocator/ @AlexandruCihodaru @alsrdn @jiangliu @andreeaflorescu @gsserge @studychao @roypat @ShadowCurse
-/vm-device/ @alexandruag @gsserge @jiangliu
+/acpi_tables/ @rbradford @sboeuf
+/event-manager/ @andreeaflorescu @ShadowCurse
+/kvm/ @andreeaflorescu @ShadowCurse
+/linux-loader/ @rbradford @ShadowCurse
+/seccompiler/ @alindima
+/vm-allocator/ @AlexandruCihodaru @studychao @ShadowCurse
+/vm-device/ @rust-vmm/gatekeepers
 /vmm-sys-util/ @andreeaflorescu @ShadowCurse
 /vm-memory/ @bonzini @ShadowCurse @XanClic
-/vm-virtio/ @alexandruag @andreeaflorescu @jiangliu @slp @stsquad @epilys @stefano-garzarella
+/vm-virtio/ @andreeaflorescu @stsquad @epilys @stefano-garzarella
