@@ -1,5 +1,9 @@
 # Upcoming Release
 
+## Added
+
+- Add virtio-balloon bindings generated from Linux 7.3.
+
 ## Changed
 
 - Regenerate bindings with Linux 6.18.  [This replaces the
