@@ -8,6 +8,7 @@
 - Add virtio-mem bindings generated from Linux 7.3.
 - Add virtio-pmem bindings generated from Linux 7.3.
 - Add virtio-rtc bindings generated from Linux 7.3.
+- Add virtio-vsock bindings generated from Linux 7.3.
 
 ## Changed
 

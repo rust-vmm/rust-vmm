@@ -25,6 +25,7 @@ while read -r rust_arch clang_target; do
             virtio_ring \
             virtio_rtc \
             virtio_scsi \
+            virtio_vsock \
             ; do \
 	bindgen "$headers/include/linux/$header.h" \
 	    -o "src/bindings/$rust_arch/$header.rs" \
