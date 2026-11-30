@@ -13,6 +13,7 @@ while read -r rust_arch clang_target; do
             virtio_balloon \
             virtio_blk \
             virtio_config \
+            virtio_console \
             virtio_gpu \
             virtio_ids \
             virtio_input \
