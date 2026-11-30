@@ -23,6 +23,7 @@ while read -r rust_arch clang_target; do
             virtio_net \
             virtio_pmem \
             virtio_ring \
+            virtio_rtc \
             virtio_scsi \
             ; do \
 	bindgen "$headers/include/linux/$header.h" \
