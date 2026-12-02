@@ -2,6 +2,10 @@
 
 ## Upcoming Release
 
+### Changed
+
+- Regenerate bindings from Linux kernel v7.3.
+
 ## v0.14.2
 
 ### Added

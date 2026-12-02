@@ -3,18 +3,13 @@
 //! Register ids for `KVM_GET_ONE_REG` and `KVM_SET_ONE_REG` on x86_64.
 //!
 //! Linux 6.18 added them to `arch/x86/include/uapi/asm/kvm.h`. The constants
-//! are what bindgen emits for that header; the id builders mirror the
+//! are generated in `bindings.rs`; the id builders mirror the
 //! `KVM_X86_REG_MSR` and `KVM_X86_REG_KVM` macros, which are statement
 //! expressions bindgen cannot translate.
 
-use super::bindings::{KVM_REG_SIZE_U64, KVM_REG_X86};
-
-/// Register type of a model specific register, indexed by its MSR number.
-pub const KVM_X86_REG_TYPE_MSR: u32 = 2;
-/// Register type of a KVM defined register, indexed from 0.
-pub const KVM_X86_REG_TYPE_KVM: u32 = 3;
-/// The guest's current shadow stack pointer, a `KVM_X86_REG_TYPE_KVM` register.
-pub const KVM_REG_GUEST_SSP: u32 = 0;
+use super::bindings::{
+    KVM_REG_GUEST_SSP, KVM_REG_SIZE_U64, KVM_REG_X86, KVM_X86_REG_TYPE_KVM, KVM_X86_REG_TYPE_MSR,
+};
 
 const fn kvm_x86_reg_id(reg_type: u32, size: u64, index: u32) -> u64 {
     KVM_REG_X86 | ((reg_type as u64) << 32) | size | index as u64
