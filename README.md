@@ -21,7 +21,7 @@ For more details about each crate, you can check their corresponding readme.
 ## Current Status
 
 This repository is still under construction as we're working towards merging
-all rust-vmm crates here. Once a crate/worspace is moved, its original
+all rust-vmm crates here. Once a crate/workspace is moved, its original
 repository becomes a public archive that can still be accessed. All future
 development moves to this repository.
 
@@ -37,6 +37,8 @@ rust-vmm crates in the root organization [rust-vmm](https://github.com/rust-vmm)
 - [acpi_tables](acpi_tables): Infrastructure for creating dynamic (via AML) and
   static ACPI tables.
 - [event-manager](event-manager): Abstractions for implementing event based systems.
+- [kvm-bindings](kvm/kvm-bindings): Rust FFI bindings to KVM.
+- [kvm-ioctls](kvm/kvm-ioctls): Safe wrappers over the KVM API.
 - [linux-loader](linux-loader): Linux kernel image loading crate.
 - [mshv-bindings](mshv/mshv-bindings): Rust FFI bindings to Microsoft
   Hypervisor headers.
@@ -44,7 +46,10 @@ rust-vmm crates in the root organization [rust-vmm](https://github.com/rust-vmm)
   ioctls.
 - [vm-allocator](vm-allocator): Allocation and release strategies for the
   resources a VMM needs, such as MMIO/PIO addresses, GSI numbers and device IDs.
+- [vm-device](vm-device): Device traits and a device manager for operating
+  devices and dispatching I/O on PIO and MMIO buses.
 - [vmm-sys-util](vmm-sys-util): Helpers and utilities used by multiple rust-vmm
   components.
 - [vm-memory](vm-memory): Virtual machine's guest memory crate.
 - [seccompiler](seccompiler): Provides easy-to-use seccomp-bpf jailing.
+- [vm-virtio](vm-virtio): Implementation of Virtio Queue and Virtio Devices.
