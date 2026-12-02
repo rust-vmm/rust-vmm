@@ -11,11 +11,11 @@ cargo install bindgen-cli --vers 0.72.0
 
 ### Linux Kernel
 Generating bindings depends on the Linux kernel, so you need to have the
-repository on your machine. Replace `v6.16` with the kernel release for
+repository on your machine. Replace `v7.3` with the kernel release for
 which you wish to generate bindings:
 
 ```bash
-git clone https://github.com/torvalds/linux.git --branch v6.9 --depth 1
+git clone https://github.com/torvalds/linux.git --branch v7.3 --depth 1
 ```
 
 ## Updating bindings / adding a new architecture
@@ -23,7 +23,7 @@ git clone https://github.com/torvalds/linux.git --branch v6.9 --depth 1
 When adding a new architecture, the bindings must be generated for all existing
 versions for consistency reasons.
 
-### Example for arm64 and kernel version 6.16
+### Example for arm64 and kernel version 7.3
 
 For this example we assume that you have both linux and kvm-bindings
 repositories in your root.
@@ -43,9 +43,17 @@ pushd linux
 export ARCH=arm64
 make headers_install ARCH=$ARCH INSTALL_HDR_PATH="$ARCH"_headers
 pushd "$ARCH"_headers
+# Normalize flexible array and bit-shift macros that bindgen cannot parse.
+sed -i '/^#define __DECLARE_FLEX_ARRAY(TYPE, NAME)/,/^[[:space:]]*}$/c\
+#define __DECLARE_FLEX_ARRAY(TYPE, NAME) TYPE NAME[0]' include/linux/stddef.h
+sed -i -E \
+     -e 's/_BITULL\(([^()]+)\)/(1ULL << (\1))/g' \
+     -e 's/_BITUL\(([^()]+)\)/(1UL << (\1))/g' \
+     include/asm/kvm.h include/linux/kvm.h
 bindgen include/linux/kvm.h -o bindings.rs  \
      --impl-debug --with-derive-default --rust-edition 2024  \
      --with-derive-partialeq  --impl-partialeq \
+     --rust-target 1.85 --wrap-unsafe-ops \
      -- -Iinclude
 popd
 
@@ -55,7 +63,8 @@ cp linux/"$ARCH"_headers/bindings.rs kvm-bindings/src/arm64
 
 ```
 
-Steps 2 and 3 must be repeated for all existing architectures.
+Steps 2 and 3 must be repeated for all existing architectures on their
+respective hosts.
 
 Now that we have the bindings generated, for a new architecture we can copy the
 module file from one of the existing modules.
@@ -68,9 +77,9 @@ Also, you will need to add the new architecture to `kvm-bindings/lib.rs`.
 
 When regenerating bindings, care must be taken to re-add various `zerocopy`
 derives under the `serde` feature. All items that require derives are
-listed in the `x86_64/serialize.rs` and `arm64/serialize.rs` inside the
-`serde_impls!` macro invocation, and missing derives will cause these
-modules to fail compilation. For all items listed here, the following
+listed in `x86_64/serialize.rs`, `arm64/serialize.rs`, and
+`riscv64/serialize.rs` inside the `serde_impls!` macro invocation, and missing
+derives will cause these modules to fail compilation. For all items listed here, the following
 derive should be present:
 
 ```rs
