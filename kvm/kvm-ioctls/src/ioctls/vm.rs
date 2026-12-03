@@ -1056,20 +1056,29 @@ impl VmFd {
     /// }
     /// ```
     pub fn get_dirty_log(&self, slot: u32, memory_size: usize) -> Result<Vec<u64>> {
-        // Compute the length of the bitmap needed for all dirty pages in one memory slot.
-        // One memory page is `page_size` bytes and `KVM_GET_DIRTY_LOG` returns one dirty bit for
-        // each page.
-        // SAFETY: We trust the sysconf libc function and we're calling it with a correct parameter.
-        let page_size = match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
-            -1 => return Err(errno::Error::last()),
-            ps => ps as usize,
-        };
+        let mut bitmap = vec![0u64; dirty_log_words(memory_size)?];
+        self.get_dirty_log_into(slot, memory_size, &mut bitmap)?;
+        Ok(bitmap)
+    }
 
-        // For ease of access we are saving the bitmap in a u64 vector. We are using ceil to
-        // make sure we count all dirty pages even when `memory_size` is not a multiple of
-        // `page_size * 64`.
-        let bitmap_size = memory_size.div_ceil(page_size * 64);
-        let mut bitmap = vec![0u64; bitmap_size];
+    /// Same as [`get_dirty_log`](Self::get_dirty_log), but writes the bitmap into `bitmap`
+    /// instead of a new `Vec`. Fails with `EINVAL` if `bitmap` has less than one bit per page of
+    /// the memory region.
+    ///
+    /// # Arguments
+    ///
+    /// * `slot` - Guest memory slot identifier.
+    /// * `memory_size` - Size of the memory region.
+    /// * `bitmap` - Buffer for the bitmap.
+    pub fn get_dirty_log_into(
+        &self,
+        slot: u32,
+        memory_size: usize,
+        bitmap: &mut [u64],
+    ) -> Result<()> {
+        if bitmap.len() < dirty_log_words(memory_size)? {
+            return Err(errno::Error::new(libc::EINVAL));
+        }
         let dirtylog = kvm_dirty_log {
             slot,
             padding1: 0,
@@ -1077,11 +1086,11 @@ impl VmFd {
                 dirty_bitmap: bitmap.as_mut_ptr() as *mut c_void,
             },
         };
-        // SAFETY: Safe because we know that our file is a VM fd, and we know that the amount of
-        // memory we allocated for the bitmap is at least one bit per page.
+        // SAFETY: Safe because we know that our file is a VM fd, and we checked that the bitmap
+        // has at least one bit per page of `memory_size`.
         let ret = unsafe { ioctl_with_ref(self, KVM_GET_DIRTY_LOG(), &dirtylog) };
         if ret == 0 {
-            Ok(bitmap)
+            Ok(())
         } else {
             Err(errno::Error::last())
         }
@@ -2144,6 +2153,19 @@ pub fn new_vmfd(vm: File, run_size: usize) -> VmFd {
     VmFd { vm, run_size }
 }
 
+/// The number of `u64` words `KVM_GET_DIRTY_LOG` writes for a memory region of `memory_size`
+/// bytes, one bit per page.
+fn dirty_log_words(memory_size: usize) -> Result<usize> {
+    // SAFETY: We trust the sysconf libc function and we're calling it with a correct parameter.
+    let page_size = match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
+        -1 => return Err(errno::Error::last()),
+        ps => ps as usize,
+    };
+    // We are using ceil to make sure we count all dirty pages even when `memory_size` is not a
+    // multiple of `page_size * 64`.
+    Ok(memory_size.div_ceil(page_size * 64))
+}
+
 impl AsRawFd for VmFd {
     fn as_raw_fd(&self) -> RawFd {
         self.vm.as_raw_fd()
@@ -2724,6 +2746,43 @@ mod tests {
     }
 
     #[test]
+    fn test_get_dirty_log_into() {
+        let kvm = Kvm::new().unwrap();
+        let vm = kvm.create_vm().unwrap();
+        let mem_size = 0x4000;
+        let load_addr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                mem_size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(load_addr, libc::MAP_FAILED);
+        let mem_region = kvm_userspace_memory_region {
+            slot: 0,
+            guest_phys_addr: 0x1000,
+            memory_size: mem_size as u64,
+            userspace_addr: load_addr as u64,
+            flags: KVM_MEM_LOG_DIRTY_PAGES,
+        };
+        unsafe { vm.set_user_memory_region(mem_region).unwrap() };
+
+        let mut bitmap = vec![u64::MAX; 2];
+        vm.get_dirty_log_into(0, mem_size, &mut bitmap).unwrap();
+        assert_eq!(bitmap, vec![0, u64::MAX]);
+
+        assert_eq!(
+            vm.get_dirty_log_into(0, mem_size, &mut [])
+                .unwrap_err()
+                .errno(),
+            libc::EINVAL
+        );
+    }
+
+    #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_faulty_vm_fd() {
         let badf_errno = libc::EBADF;
@@ -2818,6 +2877,13 @@ mod tests {
 
         assert_eq!(
             faulty_vm_fd.get_dirty_log(0, 0).unwrap_err().errno(),
+            badf_errno
+        );
+        assert_eq!(
+            faulty_vm_fd
+                .get_dirty_log_into(0, 0, &mut [])
+                .unwrap_err()
+                .errno(),
             badf_errno
         );
 
