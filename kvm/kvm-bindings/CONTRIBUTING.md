@@ -4,18 +4,18 @@
 
 ### Bindgen
 The bindings are currently generated using
-[bindgen](https://crates.io/crates/bindgen) version 0.72.0:
+[bindgen](https://crates.io/crates/bindgen) version 0.72.1:
 ```bash
-cargo install bindgen-cli --vers 0.72.0
+cargo install bindgen-cli --vers 0.72.1
 ```
 
 ### Linux Kernel
 Generating bindings depends on the Linux kernel, so you need to have the
-repository on your machine. Replace `v6.16` with the kernel release for
+repository on your machine. Replace `v7.3.1` with the kernel release for
 which you wish to generate bindings:
 
 ```bash
-git clone https://github.com/torvalds/linux.git --branch v6.9 --depth 1
+git clone https://github.com/torvalds/linux.git --branch v7.3.1 --depth 1
 ```
 
 ## Updating bindings / adding a new architecture
@@ -23,7 +23,7 @@ git clone https://github.com/torvalds/linux.git --branch v6.9 --depth 1
 When adding a new architecture, the bindings must be generated for all existing
 versions for consistency reasons.
 
-### Example for arm64 and kernel version 6.16
+### Example for arm64 and kernel version 7.3.1
 
 For this example we assume that you have both linux and kvm-bindings
 repositories in your root.
@@ -44,9 +44,10 @@ export ARCH=arm64
 make headers_install ARCH=$ARCH INSTALL_HDR_PATH="$ARCH"_headers
 pushd "$ARCH"_headers
 bindgen include/linux/kvm.h -o bindings.rs  \
+     --rust-target 1.85 --wrap-unsafe-ops --clang-macro-fallback  \
      --impl-debug --with-derive-default --rust-edition 2024  \
      --with-derive-partialeq  --impl-partialeq \
-     -- -Iinclude
+     -- -Iinclude -include ../../kvm-bindings/bindgen/flexarray.h
 popd
 
 # Step 3: Copy the generated file to the arm64 module.
@@ -56,6 +57,13 @@ cp linux/"$ARCH"_headers/bindings.rs kvm-bindings/src/arm64
 ```
 
 Steps 2 and 3 must be repeated for all existing architectures.
+
+`kvm-bindings/bindgen/flexarray.h` replaces the kernel's
+`__DECLARE_FLEX_ARRAY` so that flexible array members become plain fields
+(`kvm_cpuid2::entries` instead of a nested anonymous struct). The ioctl
+request constants are defined by `kvm-ioctls`, so pass the first argument
+of every `ioctl_io*_nr!` in `kvm-ioctls/src/kvm_ioctls.rs` to
+`--blocklist-item` to keep them out of `bindings.rs`.
 
 Now that we have the bindings generated, for a new architecture we can copy the
 module file from one of the existing modules.
