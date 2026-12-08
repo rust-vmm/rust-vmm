@@ -25,8 +25,8 @@ versions for consistency reasons.
 
 ### Example for arm64 and kernel version 7.3.1
 
-For this example we assume that you have both linux and kvm-bindings
-repositories in your root.
+For this example we assume that you have the `linux` repository next to the
+`kvm-bindings` and `kvm-ioctls` crates in one directory.
 
 ```bash
 # Step 1 (if adding a new architecture): Create a new module using the name of the architecture in src/
@@ -43,9 +43,12 @@ pushd linux
 export ARCH=arm64
 make headers_install ARCH=$ARCH INSTALL_HDR_PATH="$ARCH"_headers
 pushd "$ARCH"_headers
-bindgen include/linux/kvm.h -o bindings.rs  \
-     --impl-debug --with-derive-default --rust-edition 2024  \
-     --with-derive-partialeq  --impl-partialeq \
+blocklist=$(grep -zPo 'ioctl_io[a-z]*_nr!\(\s*\K\w+' \
+    ../../kvm-ioctls/src/kvm_ioctls.rs | tr '\0' '\n' | paste -sd '|' -)
+bindgen include/linux/kvm.h -o bindings.rs \
+     --rust-target 1.85 --wrap-unsafe-ops --clang-macro-fallback \
+     --impl-debug --with-derive-default --with-derive-partialeq \
+     --blocklist-item "^($blocklist)$" \
      -- -Iinclude -include ../../kvm-bindings/bindgen/flexarray.h
 popd
 
@@ -59,7 +62,10 @@ Steps 2 and 3 must be repeated for all existing architectures.
 
 `kvm-bindings/bindgen/flexarray.h` replaces the kernel's
 `__DECLARE_FLEX_ARRAY` so that flexible array members become plain fields
-(`kvm_cpuid2::entries` instead of a nested anonymous struct).
+(`kvm_cpuid2::entries` instead of a nested anonymous struct). The ioctl
+request constants are defined by `kvm-ioctls`, so pass the first argument
+of every `ioctl_io*_nr!` in `kvm-ioctls/src/kvm_ioctls.rs` to
+`--blocklist-item` to keep them out of `bindings.rs`.
 
 Now that we have the bindings generated, for a new architecture we can copy the
 module file from one of the existing modules.
