@@ -199,6 +199,7 @@ use std::io::Read;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::io;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 
 #[cfg(feature = "json")]
 use frontend::json::{Error as JsonFrontendError, JsonCompiler};
@@ -312,7 +313,7 @@ impl From<JsonFrontendError> for Error {
 ///
 /// [`BpfProgram`]: type.BpfProgram.html
 pub fn apply_filter(bpf_filter: BpfProgramRef) -> Result<()> {
-    apply_filter_with_flags(bpf_filter, 0)
+    SeccompApply::new().apply(bpf_filter)
 }
 
 /// Apply a BPF filter to the all threads in the process via the TSYNC feature. Please read the
@@ -324,18 +325,112 @@ pub fn apply_filter(bpf_filter: BpfProgramRef) -> Result<()> {
 ///
 /// [`BpfProgram`]: type.BpfProgram.html
 pub fn apply_filter_all_threads(bpf_filter: BpfProgramRef) -> Result<()> {
-    apply_filter_with_flags(bpf_filter, libc::SECCOMP_FILTER_FLAG_TSYNC)
+    SeccompApply::new().all_threads(true).apply(bpf_filter)
 }
 
-/// Apply a BPF filter to the calling thread.
+/// Options controlling how a BPF filter is installed.
 ///
-/// # Arguments
+/// [`apply_filter`] and [`apply_filter_all_threads`] are shorthands for the most common
+/// configurations.
 ///
-/// * `bpf_filter` - A reference to the [`BpfProgram`] to be installed.
-/// * `flags` - A u64 representing a bitset of seccomp's flags parameter.
+/// # Example
 ///
-/// [`BpfProgram`]: type.BpfProgram.html
-fn apply_filter_with_flags(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> Result<()> {
+/// Install a filter that defers `getpid` to a supervisor through the returned listener:
+///
+/// ```
+/// use seccompiler::{BpfProgram, SeccompAction, SeccompApply, SeccompFilter};
+///
+/// let filter: BpfProgram = SeccompFilter::new(
+///     vec![(libc::SYS_getpid, vec![])].into_iter().collect(),
+///     SeccompAction::Allow,
+///     SeccompAction::UserNotif,
+///     std::env::consts::ARCH.try_into().unwrap(),
+/// )
+/// .unwrap()
+/// .try_into()
+/// .unwrap();
+///
+/// let listener = SeccompApply::new().apply_with_listener(&filter).unwrap();
+/// // Hand `listener` to the supervisor before making any syscall that the filter notifies on.
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct SeccompApply {
+    all_threads: bool,
+}
+
+impl SeccompApply {
+    /// Create the default options: the filter is applied to the calling thread only.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// When `true`, apply the filter to all threads in the process via
+    /// `SECCOMP_FILTER_FLAG_TSYNC` instead of only the calling thread (see `man 2 seccomp`).
+    pub fn all_threads(mut self, all_threads: bool) -> Self {
+        self.all_threads = all_threads;
+        self
+    }
+
+    /// Install a BPF filter.
+    ///
+    /// # Errors
+    ///
+    /// If [`all_threads`](Self::all_threads) is set and a thread could not be synchronized,
+    /// [`Error::ThreadSync`] is returned with the id of that thread.
+    pub fn apply(&self, bpf_filter: BpfProgramRef) -> Result<()> {
+        let flags = if self.all_threads {
+            libc::SECCOMP_FILTER_FLAG_TSYNC
+        } else {
+            0
+        };
+
+        // Per manpage, if TSYNC fails, retcode is >0 and equals the pid of the thread that caused
+        // the failure.
+        match seccomp_set_mode_filter(bpf_filter, flags)? {
+            0 => Ok(()),
+            pid => Err(Error::ThreadSync(pid)),
+        }
+    }
+
+    /// Install a BPF filter and return its user-notification listener.
+    ///
+    /// Syscalls for which the filter returns [`SeccompAction::UserNotif`] block until a supervisor
+    /// answers them through the listener (see `man 2 seccomp_unotify`). The listener must
+    /// therefore be serviced by a thread or process that is not itself blocked on such a syscall.
+    ///
+    /// # Errors
+    ///
+    /// Kernel errors are returned as [`Error::Seccomp`]. Notably:
+    /// * `EBUSY`: a filter with a listener is already installed for this thread or an ancestor.
+    /// * `ESRCH`: [`all_threads`](Self::all_threads) is set and a thread could not be
+    ///   synchronized. Unlike with [`apply`](Self::apply), the kernel does not report which one,
+    ///   so [`Error::ThreadSync`] is never returned.
+    /// * `EINVAL`: the kernel does not support listeners (Linux < 5.0), or
+    ///   [`all_threads`](Self::all_threads) is set and the kernel does not support combining it
+    ///   with a listener (Linux < 5.7).
+    pub fn apply_with_listener(&self, bpf_filter: BpfProgramRef) -> Result<OwnedFd> {
+        let mut flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+        if self.all_threads {
+            // Without TSYNC_ESRCH the return value would be ambiguous between a listener fd and
+            // the id of a thread that failed to synchronize, and the kernel rejects the
+            // combination.
+            flags |= libc::SECCOMP_FILTER_FLAG_TSYNC | libc::SECCOMP_FILTER_FLAG_TSYNC_ESRCH;
+        }
+
+        let fd = seccomp_set_mode_filter(bpf_filter, flags)?;
+        // SAFETY: With NEW_LISTENER, a non-negative return value is a newly created file
+        // descriptor that nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+    }
+}
+
+/// Install a BPF filter with `seccomp(SECCOMP_SET_MODE_FILTER)`, after setting `no_new_privs`.
+///
+/// Returns the syscall's non-negative return value, whose meaning depends on `flags`.
+fn seccomp_set_mode_filter(
+    bpf_filter: BpfProgramRef,
+    flags: libc::c_ulong,
+) -> Result<libc::c_long> {
     // If the program is empty, don't install the filter.
     if bpf_filter.is_empty() {
         return Err(Error::EmptyFilter);
@@ -366,16 +461,11 @@ fn apply_filter_with_flags(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> R
         )
     };
 
-    #[allow(clippy::comparison_chain)]
-    // Per manpage, if TSYNC fails, retcode is >0 and equals the pid of the thread that caused the
-    // failure. Otherwise, error code is -1 and errno is set.
     if rc < 0 {
         return Err(Error::Seccomp(io::Error::last_os_error()));
-    } else if rc > 0 {
-        return Err(Error::ThreadSync(rc));
     }
 
-    Ok(())
+    Ok(rc)
 }
 
 /// Compile [`BpfProgram`]s from JSON.
