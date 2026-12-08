@@ -110,6 +110,10 @@ mod tests {
             align_of::<kvm_nested_state_raw_binding>(),
             align_of::<KvmNestedStateBuffer>()
         );
+        assert_eq!(
+            mem::offset_of!(kvm_nested_state_raw_binding, data),
+            mem::offset_of!(KvmNestedStateBuffer, data)
+        );
         assert!(size_of::<KvmNestedStateBuffer>() > size_of::<kvm_nested_state_raw_binding>());
         // When this fails/changes, we should re-evaluate the overall types and API
         assert_eq!(size_of::<KvmNestedStateBuffer>(), 8320);
