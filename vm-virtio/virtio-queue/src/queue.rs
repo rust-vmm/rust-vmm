@@ -21,7 +21,7 @@ use crate::defs::{
 };
 use crate::desc::{split::VirtqUsedElem, RawDescriptor};
 use crate::{error, DescriptorChain, Error, QueueGuard, QueueOwnedT, QueueState, QueueT};
-use virtio_bindings::bindings::virtio_ring::VRING_USED_F_NO_NOTIFY;
+use virtio_bindings::bindings::virtio_ring::{VRING_AVAIL_F_NO_INTERRUPT, VRING_USED_F_NO_NOTIFY};
 
 #[cfg(kani)]
 mod verification;
@@ -501,8 +501,6 @@ impl QueueT for Queue {
         // Complete all the writes in add_used() before reading the event.
         fence(Ordering::SeqCst);
 
-        // The VRING_AVAIL_F_NO_INTERRUPT flag isn't supported yet.
-
         // When the `EVENT_IDX` feature is negotiated, the driver writes into `used_event`
         // a value that's used by the device to determine whether a notification must
         // be submitted after adding a descriptor chain to the used ring. According to the
@@ -526,7 +524,11 @@ impl QueueT for Queue {
             return Ok(used_idx - used_event - Wrapping(1) < used_idx - old);
         }
 
-        Ok(true)
+        let flags = mem
+            .load::<u16>(self.avail_ring, Ordering::Acquire)
+            .map(u16::from_le)
+            .map_err(Error::GuestMemory)?;
+        Ok(flags & VRING_AVAIL_F_NO_INTERRUPT as u16 == 0)
     }
 
     fn next_avail(&self) -> u16 {
