@@ -2,6 +2,12 @@
 
 ## Upcoming Release
 
+### Added
+
+- \[[#217](https://github.com/rust-vmm/rust-vmm/pull/217)\] Add
+  `AtomicBitmap::get_and_reset_into()`, which takes the dirty bitmap into a
+  `Vec` the caller passes in, reusing its allocation.
+
 ### Changed
 
 - \[[#132](https://github.com/rust-vmm/rust-vmm/pull/132)\] Add fast paths for
