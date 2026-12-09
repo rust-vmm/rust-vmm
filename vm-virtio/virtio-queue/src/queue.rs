@@ -776,7 +776,7 @@ mod tests {
     use crate::desc::{split::Descriptor as SplitDescriptor, RawDescriptor};
     use crate::mock::MockSplitQueue;
     use virtio_bindings::bindings::virtio_ring::{
-        VRING_DESC_F_NEXT, VRING_DESC_F_WRITE, VRING_USED_F_NO_NOTIFY,
+        VRING_AVAIL_F_NO_INTERRUPT, VRING_DESC_F_NEXT, VRING_DESC_F_WRITE, VRING_USED_F_NO_NOTIFY,
     };
 
     use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryMmap};
@@ -922,6 +922,21 @@ mod tests {
     }
 
     #[test]
+    fn test_needs_notification_without_event_idx() {
+        let mem = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let vq = MockSplitQueue::new(mem, 16);
+        let mut q: Queue = vq.create_queue().unwrap();
+
+        q.add_used(mem, 0, 0x1000).unwrap();
+        mem.write_obj(1u16.to_le(), vq.avail_addr().unchecked_add(4 + 16 * 2))
+            .unwrap();
+        for flags in [0, VRING_AVAIL_F_NO_INTERRUPT as u16, 0] {
+            mem.write_obj(flags.to_le(), vq.avail_addr()).unwrap();
+            assert_eq!(q.needs_notification(mem).unwrap(), flags == 0);
+        }
+    }
+
+    #[test]
     fn test_needs_notification() {
         let mem = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let qsize = 16;
@@ -929,7 +944,7 @@ mod tests {
         let mut q: Queue = vq.create_queue().unwrap();
         let avail_addr = vq.avail_addr();
 
-        // It should always return true when EVENT_IDX isn't enabled.
+        // With flags cleared, notifications are required without EVENT_IDX.
         for i in 0..qsize {
             q.next_used = Wrapping(i);
             assert!(q.needs_notification(mem).unwrap());
@@ -941,6 +956,8 @@ mod tests {
         )
         .unwrap();
         q.set_event_idx(true);
+        mem.write_obj((VRING_AVAIL_F_NO_INTERRUPT as u16).to_le(), avail_addr)
+            .unwrap();
 
         // Incrementing up to this value causes an `u16` to wrap back to 0.
         let wrap = u32::from(u16::MAX) + 1;
