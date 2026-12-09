@@ -537,9 +537,14 @@ fn verify_device_notification_suppression() {
         // After the device writes a descriptor index into the used ring:
         // – If flags is 1, the device SHOULD NOT send a notification.
         // – If flags is 0, the device MUST send a notification
-        // flags is the first field in the avail_ring_address, which we completely ignore. We
-        // always send a notification, and as there only is a SHOULD NOT, that is okay
-        assert!(needs_notification.unwrap());
+        let flags = u16::from_le(
+            mem.load::<u16>(queue.avail_ring, Ordering::Acquire)
+                .unwrap(),
+        );
+        assert_eq!(
+            needs_notification.unwrap(),
+            flags & VRING_AVAIL_F_NO_INTERRUPT as u16 == 0
+        );
     } else {
         // next_used - 1 is where the previous descriptor was placed
         if Wrapping(queue.used_event(&mem, Ordering::Relaxed).unwrap())
