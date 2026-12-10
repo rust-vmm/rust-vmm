@@ -64,6 +64,7 @@ the binaries used in the unit tests.
 | basic_elf.cpp | test_elf.bin |
 | ignored_phv.cpp | test_elfnote.bin |
 | ignored_phv_8byte_align.cpp | test_elfnote_8byte_align.bin |
+| pvh_reloc_writer.cpp | test_pvh_reloc.bin, test_pvh_reloc_align_only.bin, test_pvh_reloc_empty.bin, test_pvh_reloc_bad_align.bin |
 
 #### Example for generating `test_bad_align.bin`
 
