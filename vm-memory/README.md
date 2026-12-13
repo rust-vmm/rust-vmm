@@ -21,6 +21,12 @@ The detailed design of the `vm-memory` crate can be found [here](DESIGN.md).
 - Arch: x86_64, ARM64, RISCV64
 - OS: Linux/Unix/Windows
 
+The `rawfd` feature, on by default, implements `ReadVolatile` and
+`WriteVolatile` for operating system I/O objects. On unix it covers files,
+sockets, `Stdout` and raw file descriptors, and uses `read` and `write`. On
+Windows it covers files and `Stdout`, and uses `ReadFile` and `WriteFile` on
+the handle.
+
 ### Xen support
 
 Supporting Xen requires special handling while mapping the guest memory and
