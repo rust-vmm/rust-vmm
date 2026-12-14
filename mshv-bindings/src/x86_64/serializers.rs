@@ -84,8 +84,8 @@ mod tests {
     #[test]
     fn test_lapic_state_serialization_deserialization() {
         let mut state = LapicState::default();
-        for i in 0..1024 {
-            state.regs[i] = random!();
+        for value in &mut state.regs {
+            *value = random!();
         }
         let serialized = serde_json::to_string(&state).expect("err ser");
         let d_state: LapicState = serde_json::from_str(&serialized).expect("err unser");
@@ -101,8 +101,8 @@ mod tests {
         let mut xsave = XSave {
             ..Default::default()
         };
-        for i in 0..4096 {
-            xsave.buffer[i] = random!();
+        for value in &mut xsave.buffer {
+            *value = random!();
         }
         let serialized = serde_json::to_string(&xsave).expect("err ser");
         let d_xsave: XSave = serde_json::from_str(&serialized).expect("err unser");
@@ -118,8 +118,12 @@ mod tests {
         let mut states = AllVpStateComponents {
             ..Default::default()
         };
-        for i in 0..VP_STATE_COMPONENTS_BUFFER_SIZE {
-            states.buffer[i] = 0xC8;
+        for value in states
+            .buffer
+            .iter_mut()
+            .take(VP_STATE_COMPONENTS_BUFFER_SIZE)
+        {
+            *value = 0xC8;
         }
         let serialized = serde_json::to_string(&states).expect("err ser");
         let d_states: AllVpStateComponents = serde_json::from_str(&serialized).expect("err unser");

@@ -964,8 +964,12 @@ mod tests {
         let mut states: AllVpStateComponents = AllVpStateComponents::default();
         let mut buffer = Buffer::new(HV_PAGE_SIZE, HV_PAGE_SIZE).unwrap();
 
-        for i in 0..VP_STATE_COMPONENTS_BUFFER_SIZE {
-            states.buffer[i] = 0xB9;
+        for value in states
+            .buffer
+            .iter_mut()
+            .take(VP_STATE_COMPONENTS_BUFFER_SIZE)
+        {
+            *value = 0xB9;
         }
 
         //test copy to buffer

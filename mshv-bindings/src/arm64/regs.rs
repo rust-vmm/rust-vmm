@@ -10,9 +10,9 @@ use zerocopy::{FromBytes, IntoBytes};
 use super::hv_register_name;
 
 /*
-* Note: Only add fields to the end of this struct otherwise it will
-* break the get/set_reg function in the Vcpu trait.
-*/
+ * Note: Only add fields to the end of this struct otherwise it will
+ * break the get/set_reg function in the Vcpu trait.
+ */
 #[repr(C, packed)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, IntoBytes, FromBytes)]
 #[cfg_attr(feature = "with-serde", derive(Deserialize, Serialize))]
