@@ -9,6 +9,11 @@
 
 ### Fixed
 
+## [v0.7.2]
+
+### Changed
+* [[341]](https://github.com/rust-vmm/mshv/pull/341) mshv-ioctls: enable extended processor masks in default synthetic features
+
 ## [v0.7.1]
 
 ### Fixed
