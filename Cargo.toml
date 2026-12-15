@@ -13,6 +13,8 @@ members = [
   "vm-device",
   "vm-fdt",
   "vm-memory",
+  "vm-superio/vm-superio",
+  "vm-superio/vm-superio-ser",
   "vmm-sys-util",
   "vm-virtio/virtio-bindings",
   "vm-virtio/virtio-blk",
