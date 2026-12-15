@@ -8,6 +8,7 @@ pub use criterion::{criterion_group, criterion_main, Criterion};
 #[cfg(feature = "backend-mmap")]
 use vm_memory::{GuestAddress, GuestMemoryMmap};
 
+mod bitmap;
 mod guest_memory;
 mod mmap;
 mod volatile;
@@ -36,10 +37,15 @@ pub fn benchmark_guest_memory(_c: &mut Criterion) {
     guest_memory::benchmark_for_guest_memory(_c)
 }
 
+pub fn benchmark_bitmap(_c: &mut Criterion) {
+    #[cfg(feature = "backend-bitmap")]
+    bitmap::benchmark_for_bitmap(_c)
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(200).measurement_time(std::time::Duration::from_secs(50));
-    targets = criterion_benchmark, benchmark_guest_memory, benchmark_for_volatile
+    targets = criterion_benchmark, benchmark_guest_memory, benchmark_for_volatile, benchmark_bitmap
 }
 
 criterion_main! {
