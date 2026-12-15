@@ -30,6 +30,10 @@
   `KVM_DEV_TYPE_MAX`, `KVM_SEV_NR_MAX`, `KVM_RISCV_ISA_EXT_MAX`, and
   `KVM_RISCV_SBI_EXT_MAX` enum bounds.
 
+### Fixed
+- [[#226]](https://github.com/rust-vmm/rust-vmm/pull/226) Fixed doc generation
+  for `docs.rs`.
+
 ### Removed
 
 - [[#215]](https://github.com/rust-vmm/rust-vmm/pull/215) Removed the arm64
