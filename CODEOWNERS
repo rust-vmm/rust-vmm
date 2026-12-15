@@ -5,6 +5,7 @@
 /seccompiler/ @alindima
 /vm-allocator/ @AlexandruCihodaru @studychao @ShadowCurse
 /vm-device/ @rust-vmm/gatekeepers
+/vm-fdt/ @danielverkamp
 /vmm-sys-util/ @andreeaflorescu @ShadowCurse
 /vm-memory/ @bonzini @ShadowCurse @XanClic
 /vm-virtio/ @andreeaflorescu @stsquad @epilys @stefano-garzarella
