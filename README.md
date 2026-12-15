@@ -50,3 +50,5 @@ rust-vmm crates in the root organization [rust-vmm](https://github.com/rust-vmm)
 - [vm-memory](vm-memory): Virtual machine's guest memory crate.
 - [seccompiler](seccompiler): Provides easy-to-use seccomp-bpf jailing.
 - [vm-virtio](vm-virtio): Implementation of Virtio Queue and Virtio Devices.
+- [vhost](vhost/vhost): vDPA, vhost and vhost-user.
+- [vhost-user-backend](vhost/vhost-user-backend): Library for `vhost-user` backend implementations.
