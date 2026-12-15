@@ -9,3 +9,4 @@
 /vmm-sys-util/ @andreeaflorescu @ShadowCurse
 /vm-memory/ @bonzini @ShadowCurse @XanClic
 /vm-virtio/ @andreeaflorescu @stsquad @epilys @stefano-garzarella
+/vhost/ @Ablu @epilys @eryugey @germag @jiangliu @sboeuf @slp @stefano-garzarella
