@@ -10,15 +10,22 @@ while read -r rust_arch clang_target; do
     mkdir -p "src/bindings/$rust_arch"
 
     for header in \
+            virtio_balloon \
             virtio_blk \
             virtio_config \
+            virtio_console \
             virtio_gpu \
             virtio_ids \
             virtio_input \
+            virtio_iommu \
+            virtio_mem \
             virtio_mmio \
             virtio_net \
+            virtio_pmem \
             virtio_ring \
+            virtio_rtc \
             virtio_scsi \
+            virtio_vsock \
             ; do \
 	bindgen "$headers/include/linux/$header.h" \
 	    -o "src/bindings/$rust_arch/$header.rs" \

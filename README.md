@@ -21,7 +21,7 @@ For more details about each crate, you can check their corresponding readme.
 ## Current Status
 
 This repository is still under construction as we're working towards merging
-all rust-vmm crates here. Once a crate/worspace is moved, its original
+all rust-vmm crates here. Once a crate/workspace is moved, its original
 repository becomes a public archive that can still be accessed. All future
 development moves to this repository.
 
@@ -42,8 +42,13 @@ rust-vmm crates in the root organization [rust-vmm](https://github.com/rust-vmm)
 - [linux-loader](linux-loader): Linux kernel image loading crate.
 - [vm-allocator](vm-allocator): Allocation and release strategies for the
   resources a VMM needs, such as MMIO/PIO addresses, GSI numbers and device IDs.
+- [vm-device](vm-device): Device traits and a device manager for operating
+  devices and dispatching I/O on PIO and MMIO buses.
+- [vm-fdt](vm-fdt): Crate for writing Flattened Devicetree blobs.
 - [vmm-sys-util](vmm-sys-util): Helpers and utilities used by multiple rust-vmm
   components.
 - [vm-memory](vm-memory): Virtual machine's guest memory crate.
 - [seccompiler](seccompiler): Provides easy-to-use seccomp-bpf jailing.
 - [vm-virtio](vm-virtio): Implementation of Virtio Queue and Virtio Devices.
+- [vhost](vhost/vhost): vDPA, vhost and vhost-user.
+- [vhost-user-backend](vhost/vhost-user-backend): Library for `vhost-user` backend implementations.
