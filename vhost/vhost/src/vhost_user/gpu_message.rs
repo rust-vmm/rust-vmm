@@ -10,7 +10,8 @@ use crate::vhost_user::Error;
 
 use std::fmt::Debug;
 use std::marker::PhantomData;
-use vm_memory::ByteValued;
+
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 enum_value! {
     /// Type of requests sending from gpu backends to gpu frontends.
@@ -71,7 +72,7 @@ bitflags! {
 /// A vhost-user message consists of 3 header fields and an optional payload. All numbers are in the
 /// machine native byte order.
 #[repr(C, packed)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(super) struct VhostUserGpuMsgHeader<R: Req> {
     request: u32,
     flags: u32,
@@ -157,9 +158,6 @@ impl<R: Req> Default for VhostUserGpuMsgHeader<R> {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserGpuMsgHeader are POD.
-unsafe impl<R: Req> ByteValued for VhostUserGpuMsgHeader<R> {}
-
 impl<T: Req> VhostUserMsgValidator for VhostUserGpuMsgHeader<T> {
     fn is_valid(&self) -> bool {
         self.get_code().is_ok() && VhostUserGpuHeaderFlag::from_bits(self.flags).is_some()
@@ -185,7 +183,9 @@ bitflags! {
 
 /// The virtio_gpu_ctrl_hdr from virtio specification
 /// Defined here because some GpuBackend commands return virtio structs, which contain this header.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VirtioGpuCtrlHdr {
     /// Specifies the type of the driver request (VIRTIO_GPU_CMD_*)
@@ -204,12 +204,11 @@ pub struct VirtioGpuCtrlHdr {
     pub padding: [u8; 3],
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VirtioGpuCtrlHdr {}
-
 /// The virtio_gpu_rect struct from virtio specification.
 /// Part of the reply for GpuBackend::get_display_info
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VirtioGpuRect {
     /// The position field x describes how the displays are arranged
@@ -222,12 +221,11 @@ pub struct VirtioGpuRect {
     pub height: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VirtioGpuRect {}
-
 /// The virtio_gpu_display_one struct from virtio specification.
 /// Part of the reply for GpuBackend::get_display_info
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VirtioGpuDisplayOne {
     /// Preferred display resolutions and display positions relative to each other
@@ -238,15 +236,14 @@ pub struct VirtioGpuDisplayOne {
     pub flags: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VirtioGpuDisplayOne {}
-
 /// Constant for maximum number of scanouts, defined in the virtio specification.
 pub const VIRTIO_GPU_MAX_SCANOUTS: usize = 16;
 
 /// The virtio_gpu_resp_display_info from the virtio specification.
 /// This it the reply from GpuBackend::get_display_info
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VirtioGpuRespDisplayInfo {
     /// The fixed header struct
@@ -256,26 +253,24 @@ pub struct VirtioGpuRespDisplayInfo {
     pub pmodes: [VirtioGpuDisplayOne; VIRTIO_GPU_MAX_SCANOUTS],
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VirtioGpuRespDisplayInfo {}
-
 impl VhostUserMsgValidator for VirtioGpuRespDisplayInfo {}
 
 /// The VhostUserGpuEdidRequest from the vhost-user-gpu specification.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(
+    Copy, Clone, Debug, Default, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuEdidRequest {
     /// The id of the scanout to retrieve EDID data for
     pub scanout_id: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuEdidRequest {}
-
 impl VhostUserMsgValidator for VhostUserGpuEdidRequest {}
 
 /// The VhostUserGpuUpdate from the vhost-user-gpu specification.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(
+    Copy, Clone, Debug, Default, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuUpdate {
     /// The id of the scanout that is being updated
@@ -290,13 +285,12 @@ pub struct VhostUserGpuUpdate {
     pub height: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuUpdate {}
-
 impl VhostUserMsgValidator for VhostUserGpuUpdate {}
 
 /// The VhostUserGpuDMABUFScanout from the vhost-user-gpu specification.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(
+    Copy, Clone, Debug, Default, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuDMABUFScanout {
     /// The id of the scanout to update
@@ -321,13 +315,12 @@ pub struct VhostUserGpuDMABUFScanout {
     pub fd_drm_fourcc: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuDMABUFScanout {}
-
 impl VhostUserMsgValidator for VhostUserGpuDMABUFScanout {}
 
 /// The VhostUserGpuDMABUFScanout2 from the vhost-user-gpu specification.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(
+    Copy, Clone, Debug, Default, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C, packed)]
 pub struct VhostUserGpuDMABUFScanout2 {
     /// The dmabuf scanout parameters
@@ -336,13 +329,12 @@ pub struct VhostUserGpuDMABUFScanout2 {
     pub modifier: u64,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuDMABUFScanout2 {}
-
 impl VhostUserMsgValidator for VhostUserGpuDMABUFScanout2 {}
 
 /// The VhostUserGpuCursorPos from the vhost-user-gpu specification.
-#[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(
+    Default, Copy, Clone, Debug, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuCursorPos {
     /// The scanout where the cursor is located
@@ -353,13 +345,12 @@ pub struct VhostUserGpuCursorPos {
     pub y: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuCursorPos {}
-
 impl VhostUserMsgValidator for VhostUserGpuCursorPos {}
 
 /// The VhostUserGpuCursorUpdate from the vhost-user-gpu specification.
-#[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(
+    Default, Copy, Clone, Debug, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuCursorUpdate {
     /// The cursor location
@@ -370,13 +361,10 @@ pub struct VhostUserGpuCursorUpdate {
     pub hot_y: u32,
 }
 
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuCursorUpdate {}
-
 impl VhostUserMsgValidator for VhostUserGpuCursorUpdate {}
 
 /// The virtio_gpu_resp_edid struct from the virtio specification.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
 pub struct VirtioGpuRespGetEdid {
     /// The fixed header struct
@@ -388,9 +376,6 @@ pub struct VirtioGpuRespGetEdid {
     /// The EDID display data blob (as specified by VESA) for the scanout.
     pub edid: [u8; 1024],
 }
-
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VirtioGpuRespGetEdid {}
 
 impl Default for VirtioGpuRespGetEdid {
     fn default() -> Self {
@@ -406,7 +391,9 @@ impl Default for VirtioGpuRespGetEdid {
 impl VhostUserMsgValidator for VirtioGpuRespGetEdid {}
 
 /// The VhostUserGpuScanout from the vhost-user-gpu specification.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(
+    Copy, Clone, Debug, Default, Eq, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
 #[repr(C)]
 pub struct VhostUserGpuScanout {
     /// The id of the scanout
@@ -416,8 +403,5 @@ pub struct VhostUserGpuScanout {
     /// The scanout height
     pub height: u32,
 }
-
-// SAFETY: Safe because all fields are POD.
-unsafe impl ByteValued for VhostUserGpuScanout {}
 
 impl VhostUserMsgValidator for VhostUserGpuScanout {}

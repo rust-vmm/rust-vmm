@@ -1,18 +1,16 @@
 // Copyright (C) 2024 Red Hat, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::{io, mem, slice};
-
-use vm_memory::ByteValued;
-
 use crate::vhost_user;
 use crate::vhost_user::connection::Endpoint;
 use crate::vhost_user::gpu_message::*;
 use crate::vhost_user::message::{VhostUserEmpty, VhostUserMsgValidator, VhostUserU64};
 use crate::vhost_user::Error;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::{io, mem, slice};
+use zerocopy::{Immutable, IntoBytes};
 
 struct BackendInternal {
     sock: Endpoint<VhostUserGpuMsgHeader<GpuBackendReq>>,
@@ -47,7 +45,7 @@ impl BackendInternal {
         Ok(hdr)
     }
 
-    fn send_message<T: ByteValued>(
+    fn send_message<T: IntoBytes + Immutable>(
         &mut self,
         request: GpuBackendReq,
         body: &T,
@@ -63,7 +61,7 @@ impl BackendInternal {
         Ok(hdr)
     }
 
-    fn send_message_with_payload<T: ByteValued>(
+    fn send_message_with_payload<T: IntoBytes + Immutable>(
         &mut self,
         request: GpuBackendReq,
         body: &T,
@@ -82,7 +80,7 @@ impl BackendInternal {
 
     // Note that there is no VHOST_USER_PROTOCOL_F_REPLY_ACK for this protocol, some messages always
     // expect a reply/ack and others don't expect a reply/ack at all.
-    fn recv_reply<V: ByteValued + Sized + Default + VhostUserMsgValidator>(
+    fn recv_reply<V: Sized + Default + VhostUserMsgValidator>(
         &mut self,
         hdr: &VhostUserGpuMsgHeader<GpuBackendReq>,
     ) -> io::Result<V> {
@@ -315,7 +313,7 @@ mod tests {
         req_hdr: &VhostUserGpuMsgHeader<GpuBackendReq>,
         reply_body: &R,
     ) where
-        R: ByteValued,
+        R: IntoBytes + Immutable,
     {
         let response_hdr = VhostUserGpuMsgHeader::new(
             req_hdr.get_code().unwrap(),

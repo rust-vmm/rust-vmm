@@ -1,17 +1,15 @@
 // Copyright (C) 2020 Alibaba Cloud. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use super::connection::Endpoint;
+use super::message::*;
+use super::{Error, HandlerResult, Result, VhostUserFrontendReqHandler};
 use std::io;
 use std::mem;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
-
-use super::connection::Endpoint;
-use super::message::*;
-use super::{Error, HandlerResult, Result, VhostUserFrontendReqHandler};
-
-use vm_memory::ByteValued;
+use zerocopy::{Immutable, IntoBytes};
 
 impl From<Error> for io::Error {
     fn from(e: Error) -> Self {
@@ -43,7 +41,7 @@ impl BackendInternal {
         }
     }
 
-    fn send_message<T: ByteValued>(
+    fn send_message<T: IntoBytes + Immutable>(
         &mut self,
         request: BackendReq,
         body: &T,

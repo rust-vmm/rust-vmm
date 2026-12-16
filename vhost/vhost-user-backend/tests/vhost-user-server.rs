@@ -301,6 +301,7 @@ fn vhost_user_set_inflight(path: &Path, barrier: Arc<Barrier>) {
         mmap_offset: 0,
         num_queues: 1,
         queue_size: 256,
+        _padding: Default::default(),
     };
     frontend
         .set_inflight_fd(&inflight, eventfd.as_raw_fd())
@@ -320,6 +321,7 @@ fn vhost_user_get_inflight(path: &Path, barrier: Arc<Barrier>) {
         mmap_offset: 0,
         num_queues: 1,
         queue_size: 256,
+        _padding: Default::default(),
     };
     assert!(frontend.get_inflight_fd(&inflight).is_err());
 }
@@ -335,9 +337,7 @@ fn vhost_user_get_shared_object(path: &Path, barrier: Arc<Barrier>) {
         .get_shared_object(&VhostUserSharedMsg::default())
         .unwrap_err();
     frontend
-        .get_shared_object(&VhostUserSharedMsg {
-            uuid: Uuid::new_v4(),
-        })
+        .get_shared_object(&VhostUserSharedMsg::new(Uuid::new_v4()))
         .unwrap();
 }
 
