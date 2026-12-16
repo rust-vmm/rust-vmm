@@ -3,11 +3,18 @@
 ## Changed
 - [[#176]](https://github.com/rust-vmm/rust-vmm/pull/176): Update
   `syscall_tables` from v6.18 kernel source
+- [[#101]](https://github.com/rust-vmm/rust-vmm/pull/101): Declare Rust 1.64
+  as the minimum supported Rust version (MSRV)
 
 ## Fixed
 - [[#102]](https://github.com/rust-vmm/rust-vmm/pull/102): Make
   `JsonFrontendError` type publicly accessible. This type is referred to in a
   public variant of `Error` but was not accessible outside the crate.
+
+## Removed
+- [[#101]](https://github.com/rust-vmm/rust-vmm/pull/101): Remove the implicit
+  `serde` and `serde_json` features. Enable `json` for JSON filter support
+  instead
 
 # v0.5.0
 
