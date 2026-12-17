@@ -11,6 +11,7 @@
 #![deny(missing_debug_implementations)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![warn(clippy::assertions_on_result_states)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 //! A safe wrapper around the kernel's KVM interface.
 //!
