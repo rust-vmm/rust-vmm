@@ -6,7 +6,7 @@
             "platform": [
                 "x86_64"
             ],
-            "if_changed": "seccompiler/*",
+            "if_changed": "seccompiler/**",
             "crate_path": "seccompiler"
         }
     ]

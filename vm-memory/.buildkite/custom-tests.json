@@ -4,7 +4,7 @@
       "test_name": "miri",
       "command": "cd {crate_path} && RUST_BACKTRACE=1 MIRIFLAGS='-Zmiri-disable-isolation -Zmiri-backtrace=full' cargo +nightly miri test --features backend-mmap,backend-bitmap",
       "platform": ["x86_64", "aarch64"],
-      "if_changed": "vm-memory/*",
+      "if_changed": "vm-memory/**",
       "crate_path": "vm-memory"
     },
     {
@@ -13,7 +13,7 @@
       "platform": [
         "x86_64"
       ],
-      "if_changed": "vm-memory/*",
+      "if_changed": "vm-memory/**",
       "crate_path": "vm-memory"
     }
   ]
