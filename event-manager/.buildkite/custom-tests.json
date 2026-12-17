@@ -8,7 +8,11 @@
                 "aarch64"
             ],
             "timeout_in_minutes": 15,
-            "if_changed": "event-manager/**",
+            "if_changed": [
+                "event-manager/**",
+                "Cargo.toml",
+                "rust-vmm-ci"
+            ],
             "crate_path": "event-manager"
         }
     ]

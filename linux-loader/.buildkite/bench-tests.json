@@ -8,7 +8,11 @@
                 "aarch64"
             ],
             "timeout_in_minutes": 15,
-            "if_changed": "linux-loader/**",
+            "if_changed": [
+                "linux-loader/**",
+                "Cargo.toml",
+                "rust-vmm-ci"
+            ],
             "crate_path": "linux-loader"
         }
     ]
