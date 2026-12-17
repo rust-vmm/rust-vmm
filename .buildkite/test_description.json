@@ -14,25 +14,29 @@
       "test_name": "unittests-gnu",
       "command": "cd {crate_path} && cargo all-features test",
       "platform": ["x86_64", "aarch64"],
-      "docker_plugin": {"privileged": true}
+      "docker_plugin": {"privileged": true},
+      "needs_hypervisor": true
     },
     {
       "test_name": "unittests-musl",
       "command": "cd {crate_path} && cargo all-features test --target {target_platform}-unknown-linux-musl",
       "platform": ["x86_64", "aarch64"],
-      "docker_plugin": {"privileged": true}
+      "docker_plugin": {"privileged": true},
+      "needs_hypervisor": true
     },
     {
       "test_name": "unittests-gnu-release",
       "command": "cd {crate_path} && cargo all-features test --release",
       "platform": ["x86_64", "aarch64"],
-      "docker_plugin": {"privileged": true}
+      "docker_plugin": {"privileged": true},
+      "needs_hypervisor": true
     },
     {
       "test_name": "unittests-musl-release",
       "command": "cd {crate_path} && cargo all-features test --release --target {target_platform}-unknown-linux-musl",
       "platform": ["x86_64", "aarch64"],
-      "docker_plugin": {"privileged": true}
+      "docker_plugin": {"privileged": true},
+      "needs_hypervisor": true
     },
     {
       "test_name": "clippy",
@@ -43,6 +47,7 @@
       "test_name": "coverage",
       "command": "ROOT=$$PWD && cd {crate_path} && pytest --test-scope=crate $(find \"$$ROOT\" -path \"*/integration_tests/test_coverage.py\")",
       "docker_plugin": {"privileged": true},
+      "needs_hypervisor": true,
       "platform": ["x86_64", "aarch64"]
     },
     {
