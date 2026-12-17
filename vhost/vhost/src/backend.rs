@@ -14,7 +14,11 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::io::RawFd;
 use std::sync::RwLock;
 
-use vm_memory::{bitmap::Bitmap, Address, GuestMemoryRegion, GuestRegionMmap};
+#[cfg(not(feature = "xen"))]
+use vm_memory::MemoryRegionAddress;
+#[cfg(feature = "xen")]
+use vm_memory::{bitmap::Bitmap, GuestRegionMmap};
+use vm_memory::{Address, GuestMemoryRegion};
 use vmm_sys_util::eventfd::EventFd;
 
 #[cfg(feature = "vhost-user")]
@@ -90,23 +94,77 @@ pub struct VhostUserMemoryRegionInfo {
 }
 
 impl VhostUserMemoryRegionInfo {
+    /// Creates Self from a guest memory region.
+    ///
+    /// The region must be backed by a file and mapped into the host
+    /// address space, as both the file descriptor and the host address
+    /// are shared with the vhost backend. Regions without a file
+    /// backing or a host address are rejected with
+    /// [`Error::InvalidGuestMemoryRegion`].
+    ///
+    /// This is generic over [`GuestMemoryRegion`] so that this crate
+    /// does not have to enable `vm-memory`'s `backend-mmap` feature
+    /// (and its `GuestRegionMmap` type) for every consumer; an
+    /// mmap-backed region still works, as it implements the trait.
+    #[cfg(not(feature = "xen"))]
+    pub fn from_guest_region<R: GuestMemoryRegion>(region: &R) -> Result<Self> {
+        let file_offset = region
+            .file_offset()
+            .ok_or(Error::InvalidGuestMemoryRegion)?;
+        let userspace_addr = region
+            .get_host_address(MemoryRegionAddress(0))
+            .map_err(|_| Error::InvalidGuestMemoryRegion)?;
+
+        let info = Self {
+            guest_phys_addr: region.start_addr().raw_value(),
+            memory_size: region.len(),
+            userspace_addr: userspace_addr as u64,
+            mmap_offset: file_offset.start(),
+            mmap_handle: file_offset.file().as_raw_fd(),
+        };
+        info.validate()?;
+        Ok(info)
+    }
+
     /// Creates Self from GuestRegionMmap.
+    ///
+    /// With the `xen` feature the Xen mapping flags and data also have
+    /// to be carried over, and those are only available on the
+    /// concrete mmap-backed region type. The `xen` feature already
+    /// enables `vm-memory/backend-mmap` through `vm-memory/xen`.
+    #[cfg(feature = "xen")]
     pub fn from_guest_region<B: Bitmap>(region: &GuestRegionMmap<B>) -> Result<Self> {
         let file_offset = region
             .file_offset()
             .ok_or(Error::InvalidGuestMemoryRegion)?;
 
-        Ok(Self {
+        let info = Self {
             guest_phys_addr: region.start_addr().raw_value(),
             memory_size: region.len(),
             userspace_addr: region.as_ptr() as u64,
             mmap_offset: file_offset.start(),
             mmap_handle: file_offset.file().as_raw_fd(),
-            #[cfg(feature = "xen")]
             xen_mmap_flags: region.xen_mmap_flags(),
-            #[cfg(feature = "xen")]
             xen_mmap_data: region.xen_mmap_data(),
-        })
+        };
+        info.validate()?;
+        Ok(info)
+    }
+
+    /// Reject regions the vhost-user protocol cannot describe: empty
+    /// regions, and regions whose guest, host or file ranges wrap
+    /// around. This mirrors the checks the receiving side applies to
+    /// `VhostUserMemoryRegion` messages.
+    fn validate(&self) -> Result<()> {
+        let valid = self.memory_size != 0
+            && self.guest_phys_addr.checked_add(self.memory_size).is_some()
+            && self.userspace_addr.checked_add(self.memory_size).is_some()
+            && self.mmap_offset.checked_add(self.memory_size).is_some();
+        if valid {
+            Ok(())
+        } else {
+            Err(Error::InvalidGuestMemoryRegion)
+        }
     }
 
     /// Creates VhostUserMemoryRegion from Self.
@@ -718,5 +776,141 @@ mod tests {
         config.flags = 0x0;
         assert!(config.is_log_addr_valid());
         assert_eq!(config.get_log_addr(), 0);
+    }
+    #[cfg(not(feature = "xen"))]
+    mod from_guest_region {
+        use super::*;
+        use std::os::unix::io::AsRawFd;
+        use vm_memory::{
+            FileOffset, GuestAddress, GuestMemoryError, GuestMemoryRegionBytes, GuestRegionMmap,
+            GuestUsize,
+        };
+
+        /// A `GuestMemoryRegion` that is not mmap-backed, to prove
+        /// `from_guest_region` no longer needs `GuestRegionMmap`.
+        struct MockRegion {
+            start: GuestAddress,
+            len: GuestUsize,
+            file_offset: Option<FileOffset>,
+            host_addr: Option<*mut u8>,
+        }
+
+        impl GuestMemoryRegion for MockRegion {
+            type B = ();
+
+            fn len(&self) -> GuestUsize {
+                self.len
+            }
+
+            fn start_addr(&self) -> GuestAddress {
+                self.start
+            }
+
+            fn bitmap(&self) {}
+
+            fn file_offset(&self) -> Option<&FileOffset> {
+                self.file_offset.as_ref()
+            }
+
+            fn get_host_address(
+                &self,
+                addr: MemoryRegionAddress,
+            ) -> vm_memory::GuestMemoryResult<*mut u8> {
+                self.host_addr
+                    .map(|ptr| ptr.wrapping_offset(addr.raw_value() as isize))
+                    .ok_or(GuestMemoryError::HostAddressNotAvailable)
+            }
+        }
+
+        impl GuestMemoryRegionBytes for MockRegion {}
+
+        fn mock_region(len: GuestUsize) -> (MockRegion, Vec<u8>, tempfile::NamedTempFile) {
+            let backing = vec![0u8; 0x1000];
+            let file = tempfile::NamedTempFile::new().unwrap();
+            file.as_file().set_len(0x2000).unwrap();
+            let region = MockRegion {
+                start: GuestAddress(0x10_0000),
+                len,
+                file_offset: Some(FileOffset::new(file.reopen().unwrap(), 0x1000)),
+                host_addr: Some(backing.as_ptr() as *mut u8),
+            };
+            (region, backing, file)
+        }
+
+        #[test]
+        fn test_from_custom_guest_region() {
+            let (region, backing, file) = mock_region(0x1000);
+            let info = VhostUserMemoryRegionInfo::from_guest_region(&region).unwrap();
+            assert_eq!(info.guest_phys_addr, 0x10_0000);
+            assert_eq!(info.memory_size, 0x1000);
+            assert_eq!(info.userspace_addr, backing.as_ptr() as u64);
+            assert_eq!(info.mmap_offset, 0x1000);
+            assert_eq!(
+                info.mmap_handle,
+                region.file_offset().unwrap().file().as_raw_fd()
+            );
+            drop(file);
+        }
+
+        #[test]
+        fn test_from_guest_region_without_file_or_host_addr() {
+            let (mut region, _backing, _file) = mock_region(0x1000);
+            region.file_offset = None;
+            assert!(matches!(
+                VhostUserMemoryRegionInfo::from_guest_region(&region),
+                Err(Error::InvalidGuestMemoryRegion)
+            ));
+
+            let (mut region, _backing, _file) = mock_region(0x1000);
+            region.host_addr = None;
+            assert!(matches!(
+                VhostUserMemoryRegionInfo::from_guest_region(&region),
+                Err(Error::InvalidGuestMemoryRegion)
+            ));
+        }
+
+        #[test]
+        fn test_from_guest_region_rejects_empty_and_wrapping() {
+            let (region, _backing, _file) = mock_region(0);
+            assert!(matches!(
+                VhostUserMemoryRegionInfo::from_guest_region(&region),
+                Err(Error::InvalidGuestMemoryRegion)
+            ));
+
+            // Guest range wraps past the top of the address space.
+            let (mut region, _backing, _file) = mock_region(0x1000);
+            region.start = GuestAddress(u64::MAX - 0xfff);
+            assert!(matches!(
+                VhostUserMemoryRegionInfo::from_guest_region(&region),
+                Err(Error::InvalidGuestMemoryRegion)
+            ));
+
+            // File range wraps: offset near u64::MAX plus the size.
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let (mut region, _backing, _file) = mock_region(0x1000);
+            region.file_offset = Some(FileOffset::new(file.reopen().unwrap(), u64::MAX - 0xfff));
+            assert!(matches!(
+                VhostUserMemoryRegionInfo::from_guest_region(&region),
+                Err(Error::InvalidGuestMemoryRegion)
+            ));
+        }
+
+        #[test]
+        fn test_from_mmap_guest_region_still_works() {
+            // The pre-existing call shape: an mmap-backed region.
+            let file = tempfile::NamedTempFile::new().unwrap();
+            file.as_file().set_len(0x1000).unwrap();
+            let region = GuestRegionMmap::<()>::from_range(
+                GuestAddress(0x20_0000),
+                0x1000,
+                Some(FileOffset::new(file.reopen().unwrap(), 0)),
+            )
+            .unwrap();
+            let info = VhostUserMemoryRegionInfo::from_guest_region(&region).unwrap();
+            assert_eq!(info.guest_phys_addr, 0x20_0000);
+            assert_eq!(info.memory_size, 0x1000);
+            assert_eq!(info.userspace_addr, region.as_ptr() as u64);
+            assert_eq!(info.mmap_offset, 0);
+        }
     }
 }
