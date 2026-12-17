@@ -79,19 +79,41 @@ impl AtomicBitmap {
         }
 
         let first_bit = start_addr / self.page_size;
+        if first_bit >= self.size {
+            // Attempts to set bits beyond the end of the bitmap are simply ignored.
+            return;
+        }
         // Handle input ranges where `start_addr + len - 1` would otherwise overflow an `usize`
         // by ignoring pages at invalid addresses.
-        let last_bit = start_addr.saturating_add(len - 1) / self.page_size;
-        for n in first_bit..=last_bit {
-            if n >= self.size {
-                // Attempts to set bits beyond the end of the bitmap are simply ignored.
-                break;
-            }
-            if set {
-                self.map[n >> 6].fetch_or(1 << (n & 63), Ordering::SeqCst);
-            } else {
-                self.map[n >> 6].fetch_and(!(1 << (n & 63)), Ordering::SeqCst);
-            }
+        let last_bit = (start_addr.saturating_add(len - 1) / self.page_size).min(self.size - 1);
+
+        let word_bits = u64::BITS as usize;
+        if first_bit == last_bit {
+            // A single page is the common case, so keep it free of the mask arithmetic below.
+            self.set_reset_word(first_bit / word_bits, 1 << (first_bit % word_bits), set);
+            return;
+        }
+
+        let first_word = first_bit / word_bits;
+        let last_word = last_bit / word_bits;
+        let first_mask = u64::MAX << (first_bit % word_bits);
+        let last_mask = u64::MAX >> (word_bits - 1 - last_bit % word_bits);
+        if first_word == last_word {
+            self.set_reset_word(first_word, first_mask & last_mask, set);
+            return;
+        }
+        self.set_reset_word(first_word, first_mask, set);
+        for word in first_word + 1..last_word {
+            self.set_reset_word(word, u64::MAX, set);
+        }
+        self.set_reset_word(last_word, last_mask, set);
+    }
+
+    fn set_reset_word(&self, index: usize, mask: u64, set: bool) {
+        if set {
+            self.map[index].fetch_or(mask, Ordering::SeqCst);
+        } else {
+            self.map[index].fetch_and(!mask, Ordering::SeqCst);
         }
     }
 
@@ -284,6 +306,79 @@ mod tests {
         // The bitmap is never set beyond its end.
         assert!(!b.is_addr_set(1024));
         assert!(!b.is_addr_set(1152));
+
+        b.reset();
+        b.set_addr_range(1024, usize::MAX);
+        assert!(b.get_and_reset().iter().all(|word| *word == 0));
+
+        // A range whose end would overflow an `usize` stops at the end of the bitmap.
+        b.set_addr_range(1023, usize::MAX);
+        assert!(!b.is_addr_set(1022));
+        assert!(b.is_addr_set(1023));
+
+        let empty = AtomicBitmap::new(0, NonZeroUsize::MIN);
+        empty.set_addr_range(0, 1);
+        empty.reset_addr_range(0, 1);
+        assert!(empty.get_and_reset().is_empty());
+    }
+
+    #[test]
+    fn test_bitmap_range_across_words() {
+        const WORDS: usize = 5;
+        let bits = WORDS * u64::BITS as usize;
+        let b = AtomicBitmap::new(bits, NonZeroUsize::MIN);
+
+        let (start, len) = (63, 1 + 3 * 64 + 1);
+        b.set_addr_range(start, len);
+        assert_eq!(
+            b.get_and_reset(),
+            vec![1 << 63, u64::MAX, u64::MAX, u64::MAX, 1]
+        );
+
+        b.set_addr_range(0, bits);
+        b.reset_addr_range(start, len);
+        assert_eq!(
+            b.get_and_reset(),
+            vec![u64::MAX >> 1, 0, 0, 0, u64::MAX << 1]
+        );
+    }
+
+    #[test]
+    #[cfg(not(miri))] // Takes too long under Miri
+    fn test_bitmap_range_matches_single_bits() {
+        // Two full words and a partial one, with two bytes per page so that ranges also start
+        // and end inside a page.
+        const PAGES: usize = 130;
+        let page_size = NonZeroUsize::new(2).unwrap();
+        let byte_size = PAGES * page_size.get();
+        let all_clear = AtomicBitmap::new(byte_size, page_size);
+        let all_set = all_clear.clone();
+        for page in 0..PAGES {
+            all_set.set_bit(page);
+        }
+
+        let limit = byte_size + 2 * page_size.get();
+        for start in 0..limit {
+            for len in 0..limit {
+                let pages = if len == 0 {
+                    0..0
+                } else {
+                    start / page_size..(start + len - 1) / page_size + 1
+                };
+
+                let set = all_clear.clone();
+                set.set_addr_range(start, len);
+                let expected = all_clear.clone();
+                pages.clone().for_each(|page| expected.set_bit(page));
+                assert_eq!(set.get_and_reset(), expected.get_and_reset());
+
+                let reset = all_set.clone();
+                reset.reset_addr_range(start, len);
+                let expected = all_set.clone();
+                pages.for_each(|page| expected.reset_bit(page));
+                assert_eq!(reset.get_and_reset(), expected.get_and_reset());
+            }
+        }
     }
 
     #[test]
