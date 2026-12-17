@@ -386,7 +386,7 @@ impl SeccompApply {
 
         // Per manpage, if TSYNC fails, retcode is >0 and equals the pid of the thread that caused
         // the failure.
-        match seccomp_set_mode_filter(bpf_filter, flags)? {
+        match apply_filter_inner(bpf_filter, flags)? {
             0 => Ok(()),
             pid => Err(Error::ThreadSync(pid)),
         }
@@ -417,20 +417,14 @@ impl SeccompApply {
             flags |= libc::SECCOMP_FILTER_FLAG_TSYNC | libc::SECCOMP_FILTER_FLAG_TSYNC_ESRCH;
         }
 
-        let fd = seccomp_set_mode_filter(bpf_filter, flags)?;
+        let fd = apply_filter_inner(bpf_filter, flags)?;
         // SAFETY: With NEW_LISTENER, a non-negative return value is a newly created file
         // descriptor that nothing else owns.
         Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
     }
 }
 
-/// Install a BPF filter with `seccomp(SECCOMP_SET_MODE_FILTER)`, after setting `no_new_privs`.
-///
-/// Returns the syscall's non-negative return value, whose meaning depends on `flags`.
-fn seccomp_set_mode_filter(
-    bpf_filter: BpfProgramRef,
-    flags: libc::c_ulong,
-) -> Result<libc::c_long> {
+fn apply_filter_inner(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> Result<libc::c_long> {
     // If the program is empty, don't install the filter.
     if bpf_filter.is_empty() {
         return Err(Error::EmptyFilter);
