@@ -4,7 +4,7 @@
 //! This module writes Flattened Devicetree blobs as defined here:
 //! <https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html>
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,11 +12,6 @@ use core::cmp::{Ord, Ordering};
 use core::convert::TryInto;
 use core::fmt;
 use core::mem::size_of_val;
-#[cfg(feature = "std")]
-use std::collections::HashSet;
-
-#[cfg(not(feature = "std"))]
-use hashbrown::HashSet;
 
 use crate::{
     FDT_BEGIN_NODE, FDT_END, FDT_END_NODE, FDT_MAGIC, FDT_PROP, NODE_NAME_MAX_LEN,
@@ -107,7 +102,7 @@ pub struct FdtWriter {
     boot_cpuid_phys: u32,
     // The set is used to track the uniqueness of phandle values as required by the spec
     // https://devicetree-specification.readthedocs.io/en/stable/devicetree-basics.html#phandle
-    phandles: HashSet<u32>,
+    phandles: BTreeSet<u32>,
 }
 
 /// Reserved physical memory region.
@@ -264,7 +259,7 @@ impl FdtWriter {
             node_depth: 0,
             node_ended: false,
             boot_cpuid_phys: 0,
-            phandles: HashSet::new(),
+            phandles: BTreeSet::new(),
         };
 
         fdt.align(8);
