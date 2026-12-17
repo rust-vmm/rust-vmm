@@ -10,7 +10,7 @@ use crate::bitmap::{Bitmap, NewBitmap, RefSlice, WithBitmapSlice};
 
 /// `AtomicBitmap` implements a simple bit map on the page level with test and set operations.
 /// It is page-size aware, so it converts addresses to page numbers before setting or clearing
-/// the bits.
+/// the bits. The page size must be a power of two.
 #[derive(Debug)]
 pub struct AtomicBitmap {
     map: Vec<AtomicU64>,
@@ -23,7 +23,16 @@ pub struct AtomicBitmap {
 impl AtomicBitmap {
     /// Create a new bitmap of `byte_size`, with one bit per page. This is effectively
     /// rounded up, and we get a new vector of the next multiple of 64 bigger than `bit_size`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `page_size` is not a power of two.
     pub fn new(byte_size: usize, page_size: NonZeroUsize) -> Self {
+        assert!(
+            page_size.is_power_of_two(),
+            "page size must be a power of two"
+        );
+
         let num_pages = byte_size.div_ceil(page_size.get());
         let map_size = num_pages.div_ceil(u64::BITS as usize);
         let map: Vec<AtomicU64> = (0..map_size).map(|_| AtomicU64::new(0)).collect();
@@ -57,7 +66,7 @@ impl AtomicBitmap {
 
     /// Is the bit corresponding to address `addr` set?
     pub fn is_addr_set(&self, addr: usize) -> bool {
-        self.is_bit_set(addr / self.page_size)
+        self.is_bit_set(self.page_index(addr))
     }
 
     /// Set a range of `len` bytes starting at `start_addr`. The first bit set in the bitmap
@@ -78,14 +87,16 @@ impl AtomicBitmap {
             return;
         }
 
-        let first_bit = start_addr / self.page_size;
+        let first_bit = self.page_index(start_addr);
         if first_bit >= self.size {
             // Attempts to set bits beyond the end of the bitmap are simply ignored.
             return;
         }
         // Handle input ranges where `start_addr + len - 1` would otherwise overflow an `usize`
         // by ignoring pages at invalid addresses.
-        let last_bit = (start_addr.saturating_add(len - 1) / self.page_size).min(self.size - 1);
+        let last_bit = self
+            .page_index(start_addr.saturating_add(len - 1))
+            .min(self.size - 1);
 
         let word_bits = u64::BITS as usize;
         if first_bit == last_bit {
@@ -107,6 +118,11 @@ impl AtomicBitmap {
             self.set_reset_word(word, u64::MAX, set);
         }
         self.set_reset_word(last_word, last_mask, set);
+    }
+
+    fn page_index(&self, addr: usize) -> usize {
+        // `new()` checks that the page size is a power of two.
+        addr >> self.page_size.trailing_zeros()
     }
 
     fn set_reset_word(&self, index: usize, mask: u64, set: bool) {
@@ -320,6 +336,12 @@ mod tests {
         empty.set_addr_range(0, 1);
         empty.reset_addr_range(0, 1);
         assert!(empty.get_and_reset().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "page size must be a power of two")]
+    fn test_bitmap_page_size_not_power_of_two() {
+        AtomicBitmap::new(30, NonZeroUsize::new(3).unwrap());
     }
 
     #[test]

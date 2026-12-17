@@ -10,6 +10,10 @@
 - \[[#247](https://github.com/rust-vmm/rust-vmm/pull/247)\]
   `AtomicBitmap::set_addr_range()` and `AtomicBitmap::reset_addr_range()` update
   each bitmap word with one atomic operation instead of one per page.
+- \[[#247](https://github.com/rust-vmm/rust-vmm/pull/247)\]
+  `AtomicBitmap::new()` requires the page size to be a power of two and panics
+  otherwise, so that `AtomicBitmap` can shift by the page size instead of
+  dividing.
 
 ## 0.18.0
 
