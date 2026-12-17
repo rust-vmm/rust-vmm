@@ -648,16 +648,19 @@ mod tests {
             Ok(2)
         }
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         fn set_vring_call(&mut self, queue_index: usize, _fd: &EventFd) -> Result<()> {
             assert_eq!(queue_index, 1);
             Ok(())
         }
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         fn set_vring_kick(&mut self, queue_index: usize, _fd: &EventFd) -> Result<()> {
             assert_eq!(queue_index, 1);
             Ok(())
         }
 
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         fn set_vring_err(&mut self, queue_index: usize, _fd: &EventFd) -> Result<()> {
             assert_eq!(queue_index, 1);
             Ok(())
@@ -699,10 +702,13 @@ mod tests {
         b.set_vring_base(1, 2).unwrap();
         assert_eq!(b.get_vring_base(1).unwrap(), 2);
 
-        let eventfd = EventFd::new(0).unwrap();
-        b.set_vring_call(1, &eventfd).unwrap();
-        b.set_vring_kick(1, &eventfd).unwrap();
-        b.set_vring_err(1, &eventfd).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let eventfd = EventFd::new(0).unwrap();
+            b.set_vring_call(1, &eventfd).unwrap();
+            b.set_vring_kick(1, &eventfd).unwrap();
+            b.set_vring_err(1, &eventfd).unwrap();
+        }
     }
 
     #[test]
