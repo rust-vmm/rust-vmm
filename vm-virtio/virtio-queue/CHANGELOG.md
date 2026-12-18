@@ -6,6 +6,10 @@
 
 ## Fixed
 
+- Retain raw written queue size and ring addresses in `Queue::set_size` and
+  `Queue::set_*_address`, and enforce size and OASIS VIRTIO Section 2.7
+  alignment checks in `Queue::is_valid` so misaligned writes no longer fall
+  back to stale/default addresses (such as GPA `0x0`).
 - [[#149](https://github.com/rust-vmm/rust-vmm/pull/149/)]: Account for the ring
   element size when computing `SplitQueueRing` addresses. `MockSplitQueue` no
   longer places the used ring inside the available ring, and the used ring's

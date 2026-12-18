@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicU8;
 use std::sync::Arc;
 
 use log::warn;
+use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
 use virtio_queue::QueueT;
 
 pub use mmio::VirtioMmioDevice;
@@ -118,20 +119,29 @@ pub trait VirtioDevice {
         use status::*;
         let current_status = self.device_status();
 
-        // Match changed bits.
+        // Match changed bits, ensuring previously set status bits are preserved.
         match !current_status & status {
-            ACKNOWLEDGE if current_status == RESET => {
+            ACKNOWLEDGE if current_status == RESET && status == ACKNOWLEDGE => {
                 self.set_device_status(status);
             }
-            DRIVER if current_status == ACKNOWLEDGE => {
+            DRIVER if current_status == ACKNOWLEDGE && status == (ACKNOWLEDGE | DRIVER) => {
                 self.set_device_status(status);
             }
-            FEATURES_OK if current_status == (ACKNOWLEDGE | DRIVER) => {
-                // Ensure the driver did not ack a feature that wasn't actually offered. If that
-                // happens, the standard specifies devices should not actually accept/set the
-                // `FEATURES_OK` status bit.
+            FEATURES_OK
+                if current_status == (ACKNOWLEDGE | DRIVER)
+                    && status == (ACKNOWLEDGE | DRIVER | FEATURES_OK) =>
+            {
+                // Ensure the driver did not ack a feature that wasn't actually offered, and that
+                // VIRTIO_F_VERSION_1 is acknowledged when advertised.
                 if !self.device_features() & self.driver_features() != 0 {
                     warn!("driver accepted invalid feature bits");
+                    return;
+                }
+                let version_1 = 1u64 << VIRTIO_F_VERSION_1;
+                if (self.device_features() & version_1 != 0)
+                    && (self.driver_features() & version_1 == 0)
+                {
+                    warn!("driver did not accept VIRTIO_F_VERSION_1");
                     return;
                 }
 
@@ -147,7 +157,10 @@ pub trait VirtioDevice {
 
                 self.set_device_status(status);
             }
-            DRIVER_OK if current_status == (ACKNOWLEDGE | DRIVER | FEATURES_OK) => {
+            DRIVER_OK
+                if current_status == (ACKNOWLEDGE | DRIVER | FEATURES_OK)
+                    && status == (ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK) =>
+            {
                 if self.activate().is_ok() {
                     self.set_device_status(status);
                 } else {
@@ -314,5 +327,33 @@ mod tests {
         assert_eq!(d.reset_count, 0);
         d.ack_device_status(RESET);
         assert_eq!(d.reset_count, 1);
+    }
+
+    #[test]
+    fn test_ack_device_status_version_1_and_no_bit_clear() {
+        let version_1 = 1u64 << VIRTIO_F_VERSION_1;
+        let mut d = Dummy::new(0, version_1, Vec::new());
+
+        d.ack_device_status(ACKNOWLEDGE);
+        d.ack_device_status(ACKNOWLEDGE | DRIVER);
+
+        // FEATURES_OK must be rejected when VIRTIO_F_VERSION_1 is offered but not acknowledged.
+        d.ack_device_status(ACKNOWLEDGE | DRIVER | FEATURES_OK);
+        assert_eq!(d.cfg.device_status, ACKNOWLEDGE | DRIVER);
+
+        // Acknowledge VIRTIO_F_VERSION_1 and retry FEATURES_OK.
+        d.set_driver_features(1, 1);
+        d.ack_device_status(ACKNOWLEDGE | DRIVER | FEATURES_OK);
+        assert_eq!(d.cfg.device_status, ACKNOWLEDGE | DRIVER | FEATURES_OK);
+
+        // Clearing previously set status bits during transition must be rejected.
+        d.ack_device_status(ACKNOWLEDGE | DRIVER_OK);
+        assert_eq!(d.cfg.device_status, ACKNOWLEDGE | DRIVER | FEATURES_OK);
+        assert_eq!(d.activate_count, 0);
+
+        // Clearing a previously set bit without setting new bits must also be rejected.
+        d.ack_device_status(ACKNOWLEDGE | DRIVER);
+        assert_eq!(d.cfg.device_status, ACKNOWLEDGE | DRIVER | FEATURES_OK);
+        assert_eq!(d.activate_count, 0);
     }
 }
