@@ -7,6 +7,9 @@
 - \[[#132](https://github.com/rust-vmm/rust-vmm/pull/132)\] Add fast paths for
   guest-memory reads, writes, and range checks that fit within a single memory
   region.
+- \[[#258](https://github.com/rust-vmm/rust-vmm/pull/258)\] Add fast paths for
+  guest-memory atomic loads and stores (`Bytes::load()` and `Bytes::store()`)
+  that fit within a single memory region.
 
 ## 0.18.0
 
