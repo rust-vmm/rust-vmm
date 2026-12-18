@@ -1,5 +1,10 @@
 # Upcoming Release
 
+## Added
+- [[#95]](https://github.com/rust-vmm/rust-vmm/issues/95): Add
+  `is_seccomp_action_available` to query kernel support for a
+  `SeccompAction` via `SECCOMP_GET_ACTION_AVAIL`.
+
 ## Changed
 - [[#176]](https://github.com/rust-vmm/rust-vmm/pull/176): Update
   `syscall_tables` from v6.18 kernel source
