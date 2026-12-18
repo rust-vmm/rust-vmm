@@ -197,6 +197,7 @@ mod syscall_table;
 use std::convert::TryInto;
 #[cfg(feature = "json")]
 use std::io::Read;
+use std::os::unix::io::{FromRawFd, OwnedFd, RawFd};
 
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
@@ -332,6 +333,22 @@ pub fn apply_filter_all_threads(bpf_filter: BpfProgramRef) -> Result<()> {
     apply_filter_with_flags(bpf_filter, libc::SECCOMP_FILTER_FLAG_TSYNC)
 }
 
+/// Apply a BPF filter with `SECCOMP_FILTER_FLAG_NEW_LISTENER` and return the
+/// listener fd (Linux 5.0+). [`SeccompAction::UserNotif`] notifications are
+/// consumed via the `SECCOMP_IOCTL_NOTIF_*` ioctls (see `seccomp_unotify(2)`);
+/// at least one rule should use UserNotif, or the listener never fires.
+///
+/// Unlike [`apply_filter`], a successful call returns the positive listener fd.
+///
+/// [`SeccompAction::UserNotif`]: enum.SeccompAction.html#variant.UserNotif
+pub fn apply_filter_with_listener(bpf_filter: BpfProgramRef) -> Result<OwnedFd> {
+    let listener = install_filter(bpf_filter, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER)?;
+
+    // SAFETY: on success seccomp(2) with NEW_LISTENER returns a newly-allocated,
+    // open file descriptor; we take ownership and close it on drop.
+    Ok(unsafe { OwnedFd::from_raw_fd(listener as RawFd) })
+}
+
 /// Apply a BPF filter to the calling thread.
 ///
 /// # Arguments
@@ -341,6 +358,13 @@ pub fn apply_filter_all_threads(bpf_filter: BpfProgramRef) -> Result<()> {
 ///
 /// [`BpfProgram`]: type.BpfProgram.html
 fn apply_filter_with_flags(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> Result<()> {
+    install_filter(bpf_filter, flags).map(|_| ())
+}
+
+/// Install `bpf_filter` with `flags` and return the raw `seccomp(2)` return value.
+///
+/// On success this is 0, or the listener fd when `SECCOMP_FILTER_FLAG_NEW_LISTENER` is set.
+fn install_filter(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> Result<libc::c_long> {
     // If the program is empty, don't install the filter.
     if bpf_filter.is_empty() {
         return Err(Error::EmptyFilter);
@@ -373,14 +397,15 @@ fn apply_filter_with_flags(bpf_filter: BpfProgramRef, flags: libc::c_ulong) -> R
 
     #[allow(clippy::comparison_chain)]
     // Per manpage, if TSYNC fails, retcode is >0 and equals the pid of the thread that caused the
-    // failure. Otherwise, error code is -1 and errno is set.
+    // failure. Otherwise, error code is -1 and errno is set. With NEW_LISTENER, a positive retcode
+    // is the listener fd instead; the kernel rejects combining both flags.
     if rc < 0 {
         return Err(Error::Seccomp(io::Error::last_os_error()));
-    } else if rc > 0 {
+    } else if rc > 0 && flags & libc::SECCOMP_FILTER_FLAG_NEW_LISTENER == 0 {
         return Err(Error::ThreadSync(rc));
     }
 
-    Ok(())
+    Ok(rc)
 }
 
 /// Compile [`BpfProgram`]s from JSON.
