@@ -332,6 +332,59 @@ pub fn apply_filter_all_threads(bpf_filter: BpfProgramRef) -> Result<()> {
     apply_filter_with_flags(bpf_filter, libc::SECCOMP_FILTER_FLAG_TSYNC)
 }
 
+/// Check whether the running kernel supports a [`SeccompAction`].
+///
+/// This wraps the `SECCOMP_GET_ACTION_AVAIL` operation of the `seccomp`
+/// syscall, so callers do not need to drop down to raw `libc` calls (or read
+/// `/proc/sys/kernel/seccomp/actions_avail`) before installing a filter.
+/// The data payload of actions such as [`SeccompAction::Errno`] and
+/// [`SeccompAction::Trace`] is ignored, as availability only depends on the
+/// action itself.
+///
+/// Returns `Ok(true)` if the action is available, `Ok(false)` if the kernel
+/// reports it as unsupported (`EOPNOTSUPP`), and an error for any other
+/// failure of the syscall.
+///
+/// # Example
+///
+/// ```
+/// use seccompiler::SeccompAction;
+///
+/// if seccompiler::is_seccomp_action_available(SeccompAction::Log).unwrap() {
+///     // The kernel supports logging matched syscalls.
+/// }
+/// ```
+///
+/// [`SeccompAction`]: enum.SeccompAction.html
+pub fn is_seccomp_action_available(action: SeccompAction) -> Result<bool> {
+    // Strip the data payload (e.g. the errno of `SeccompAction::Errno`):
+    // the kernel compares the whole value against the known actions.
+    let mut action = u32::from(action) & !libc::SECCOMP_RET_DATA;
+
+    // SAFETY:
+    // Safe because `action` is a valid, initialized `u32` that stays alive
+    // for the duration of the syscall, and the kernel only reads it.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_GET_ACTION_AVAIL,
+            0,
+            &mut action as *mut u32,
+        )
+    };
+
+    if rc == 0 {
+        Ok(true)
+    } else {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EOPNOTSUPP) {
+            Ok(false)
+        } else {
+            Err(Error::Seccomp(err))
+        }
+    }
+}
+
 /// Apply a BPF filter to the calling thread.
 ///
 /// # Arguments
@@ -405,4 +458,34 @@ pub fn compile_from_json<R: Read>(reader: R, arch: TargetArch) -> Result<BpfMap>
     }
 
     Ok(bpf_data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_seccomp_action_available() {
+        // `Allow` and `Trap` have been available since seccomp filters
+        // were introduced, so every supported kernel reports them.
+        assert!(is_seccomp_action_available(SeccompAction::Allow).unwrap());
+        assert!(is_seccomp_action_available(SeccompAction::Trap).unwrap());
+
+        // The data payload must not affect the result: the kernel compares
+        // the whole value, so an unmasked errno would look unsupported.
+        assert!(is_seccomp_action_available(SeccompAction::Errno(libc::EPERM as u32)).unwrap());
+        assert!(is_seccomp_action_available(SeccompAction::Errno(u32::MAX)).unwrap());
+
+        // Newer actions may or may not be supported depending on the
+        // kernel, but querying them must not error out.
+        for action in [
+            SeccompAction::KillThread,
+            SeccompAction::KillProcess,
+            SeccompAction::Log,
+            SeccompAction::Trace(0),
+            SeccompAction::UserNotif,
+        ] {
+            is_seccomp_action_available(action).unwrap();
+        }
+    }
 }
