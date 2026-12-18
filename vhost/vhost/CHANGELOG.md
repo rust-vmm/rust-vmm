@@ -4,7 +4,7 @@
 
 ### Added
 ### Changed
-- [[#240]](https://github.com/rust-vmm/rust-vmm/issues/240) `vm-memory`'s `backend-mmap`
+- [[#252]](https://github.com/rust-vmm/rust-vmm/pull/252) `vm-memory`'s `backend-mmap`
   feature is no longer enabled unconditionally: only the `vhost-user` (and `xen`) features
   enable it now. `VhostUserMemoryRegionInfo::from_guest_region()` is generic over
   `GuestMemoryRegion` instead of taking a `GuestRegionMmap` (the `xen` feature keeps the
