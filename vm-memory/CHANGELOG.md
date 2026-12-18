@@ -7,6 +7,9 @@
 - \[[#132](https://github.com/rust-vmm/rust-vmm/pull/132)\] Add fast paths for
   guest-memory reads, writes, and range checks that fit within a single memory
   region.
+- \[[#52](https://github.com/rust-vmm/rust-vmm/pull/52)\] Removed `ByteValued` trait and `endian` module in favor of the `zerocopy` crate.
+  `ByteValued`'s functionality is now provided by `zerocopy::IntoBytes` and `zerocopy::FromBytes`.
+  `ByteValued::as_bytes` can be replaced with `VolatileSlices::from` for `&mut [u8]`.
 
 ## 0.18.0
 

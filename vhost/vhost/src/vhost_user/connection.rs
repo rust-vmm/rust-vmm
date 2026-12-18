@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::{mem, slice};
 
 use libc::{c_void, iovec};
-use vm_memory::ByteValued;
 use vmm_sys_util::sock_ctrl_msg::ScmSocket;
+use zerocopy::{Immutable, IntoBytes};
 
 use super::message::*;
 use super::{Error, Result};
@@ -224,7 +224,7 @@ impl<H: MsgHeader> Endpoint<H> {
     /// * - SocketBroken: the underline socket is broken.
     /// * - SocketError: other socket related errors.
     /// * - PartialMessage: received a partial message.
-    pub fn send_message<T: ByteValued>(
+    pub fn send_message<T: IntoBytes + Immutable>(
         &mut self,
         hdr: &H,
         body: &T,
@@ -233,7 +233,7 @@ impl<H: MsgHeader> Endpoint<H> {
         if mem::size_of::<T>() > H::MAX_MSG_SIZE {
             return Err(Error::OversizedMsg);
         }
-        let bytes = self.send_iovec_all(&[hdr.as_slice(), body.as_slice()], fds)?;
+        let bytes = self.send_iovec_all(&[hdr.as_bytes(), body.as_bytes()], fds)?;
         if bytes != mem::size_of::<H>() + mem::size_of::<T>() {
             return Err(Error::PartialMessage);
         }
@@ -251,7 +251,7 @@ impl<H: MsgHeader> Endpoint<H> {
     /// * - OversizedMsg: message size is too big.
     /// * - PartialMessage: received a partial message.
     /// * - IncorrectFds: wrong number of attached fds.
-    pub fn send_message_with_payload<T: ByteValued>(
+    pub fn send_message_with_payload<T: IntoBytes + Immutable>(
         &mut self,
         hdr: &H,
         body: &T,
@@ -272,7 +272,7 @@ impl<H: MsgHeader> Endpoint<H> {
         }
 
         let total = mem::size_of::<H>() + mem::size_of::<T>() + len;
-        let len = self.send_iovec_all(&[hdr.as_slice(), body.as_slice(), payload], fds)?;
+        let len = self.send_iovec_all(&[hdr.as_bytes(), body.as_bytes(), payload], fds)?;
         if len != total {
             return Err(Error::PartialMessage);
         }
@@ -453,7 +453,7 @@ impl<H: MsgHeader> Endpoint<H> {
             iov_base: (&mut hdr as *mut H) as *mut c_void,
             iov_len: mem::size_of::<H>(),
         }];
-        // SAFETY: Safe because we own hdr and it's ByteValued.
+        // SAFETY: hdr is exclusively borrowed, and `zerocopy::FromBytes` permits any byte pattern.
         let (bytes, files) = unsafe { self.recv_into_iovec_all(&mut iovs[..])? };
 
         if bytes == 0 {
@@ -478,7 +478,7 @@ impl<H: MsgHeader> Endpoint<H> {
     /// * - SocketError: other socket related errors.
     /// * - PartialMessage: received a partial message.
     /// * - InvalidMessage: received a invalid message.
-    pub fn recv_body<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    pub fn recv_body<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
     ) -> Result<(H, T, Option<Vec<File>>)> {
         let mut hdr = H::default();
@@ -493,7 +493,8 @@ impl<H: MsgHeader> Endpoint<H> {
                 iov_len: mem::size_of::<T>(),
             },
         ];
-        // SAFETY: Safe because we own hdr and body and they're ByteValued.
+        // SAFETY: hdr and body are exclusively borrowed, and `zerocopy::FromBytes` permits any
+        // byte pattern.
         let (bytes, files) = unsafe { self.recv_into_iovec_all(&mut iovs[..])? };
 
         let total = mem::size_of::<H>() + mem::size_of::<T>();
@@ -532,8 +533,8 @@ impl<H: MsgHeader> Endpoint<H> {
                 iov_len: buf.len(),
             },
         ];
-        // SAFETY: Safe because we own hdr and have a mutable borrow of buf, and hdr is ByteValued
-        // and it's safe to fill a byte slice with arbitrary data.
+        // SAFETY: hdr and buf are exclusively borrowed. `zerocopy::FromBytes` permits any byte
+        // pattern in hdr, and buf is a byte slice.
         let (bytes, files) = unsafe { self.recv_into_iovec_all(&mut iovs[..])? };
 
         if bytes < mem::size_of::<H>() {
@@ -557,7 +558,7 @@ impl<H: MsgHeader> Endpoint<H> {
     /// * - PartialMessage: received a partial message.
     /// * - InvalidMessage: received a invalid message.
     #[allow(clippy::type_complexity)]
-    pub fn recv_payload_into_buf<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    pub fn recv_payload_into_buf<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
         buf: &mut [u8],
     ) -> Result<(H, T, usize, Option<Vec<File>>)> {
@@ -577,9 +578,8 @@ impl<H: MsgHeader> Endpoint<H> {
                 iov_len: buf.len(),
             },
         ];
-        // SAFETY: Safe because we own hdr and body and have a mutable borrow of buf, and
-        // hdr and body are ByteValued, and it's safe to fill a byte slice with
-        // arbitrary data.
+        // SAFETY: hdr, body, and buf are exclusively borrowed. `zerocopy::FromBytes` permits any byte
+        // pattern in hdr and body, and buf is a byte slice.
         let (bytes, files) = unsafe { self.recv_into_iovec_all(&mut iovs[..])? };
 
         let total = mem::size_of::<H>() + mem::size_of::<T>();

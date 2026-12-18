@@ -6,9 +6,7 @@ use vm_memory::{
     AtomicAccess, GuestMemoryBackend, GuestMemoryError, GuestMemoryRegion, GuestMemoryResult,
     MemoryRegionAddress, VolatileSlice,
 };
-
-use std::mem::MaybeUninit;
-use vm_memory::ByteValued;
+use zerocopy::{FromBytes, IntoBytes};
 
 use super::*;
 
@@ -135,7 +133,10 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
         Ok(())
     }
 
-    fn read_obj<T: ByteValued>(&self, addr: MemoryRegionAddress) -> Result<T, Self::E> {
+    fn read_obj<T: Copy + Send + Sync + FromBytes + IntoBytes>(
+        &self,
+        addr: MemoryRegionAddress,
+    ) -> Result<T, Self::E> {
         let size = std::mem::size_of::<T>();
         let offset = addr.0 as usize;
         let end = offset
@@ -144,18 +145,22 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
         if end > self.region_len as usize {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)));
         }
-        let mut result: T = unsafe { MaybeUninit::<T>::zeroed().assume_init() };
+        let mut result = T::new_zeroed();
         unsafe {
             std::ptr::copy_nonoverlapping(
                 self.buffer.add(offset),
-                result.as_mut_slice().as_mut_ptr(),
+                result.as_mut_bytes().as_mut_ptr(),
                 size,
             );
         }
         Ok(result)
     }
 
-    fn write_obj<T: ByteValued>(&self, val: T, addr: MemoryRegionAddress) -> Result<(), Self::E> {
+    fn write_obj<T: Copy + Send + Sync + FromBytes + IntoBytes>(
+        &self,
+        mut val: T,
+        addr: MemoryRegionAddress,
+    ) -> Result<(), Self::E> {
         let size = std::mem::size_of::<T>();
         let offset = addr.0 as usize;
         let end = offset
@@ -164,7 +169,7 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
         if end > self.region_len as usize {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)));
         }
-        let bytes = val.as_slice();
+        let bytes = val.as_mut_bytes();
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.buffer.add(offset), size);
         }
@@ -254,7 +259,7 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
 
     fn store<T: AtomicAccess>(
         &self,
-        val: T,
+        mut val: T,
         addr: MemoryRegionAddress,
         _order: Ordering,
     ) -> Result<(), Self::E> {
@@ -266,7 +271,7 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
         if end > self.region_len as usize {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)));
         }
-        let bytes = val.as_slice();
+        let bytes = val.as_mut_bytes();
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.buffer.add(offset), size);
         }
@@ -286,12 +291,10 @@ impl Bytes<MemoryRegionAddress> for StubRegion {
         if end > self.region_len as usize {
             return Err(GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)));
         }
-        unsafe {
-            let slice = std::slice::from_raw_parts(self.buffer.add(offset), size);
-            T::from_slice(slice)
-                .ok_or_else(|| GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)))
-                .copied()
-        }
+        let slice = unsafe { std::slice::from_raw_parts(self.buffer.add(offset), size) };
+        T::ref_from_bytes(slice)
+            .copied()
+            .map_err(|_| GuestMemoryError::InvalidGuestAddress(GuestAddress(addr.0)))
     }
 }
 

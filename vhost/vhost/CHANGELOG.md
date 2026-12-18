@@ -32,6 +32,15 @@
   listening, and `None` otherwise.
 - [[#381]](https://github.com/rust-vmm/vhost/pull/381) `BackendReqHandler` rejects `POSTCOPY_ADVISE`,
   `POSTCOPY_LISTEN` and `POSTCOPY_END` requests received out of order.
+- [[#52]](https://github.com/rust-vmm/rust-vmm/pull/52) Types implementing
+  `VhostUserMsgValidator` now require `zerocopy::FromBytes` and
+  `zerocopy::IntoBytes` in place of `vm_memory::ByteValued`.
+- [[#52]](https://github.com/rust-vmm/rust-vmm/pull/52) `VhostUserSharedMsg`'s fields are now private and accessed via
+  constructor and accessors.
+- [[#52]](https://github.com/rust-vmm/rust-vmm/pull/52) `VhostUserTransferDeviceState` now has native alignment of `u32` (4 bytes on x86-64) instead of being `packed`.
+- [[#52]](https://github.com/rust-vmm/rust-vmm/pull/52) `VhostUserInflight`
+  struct literals now require the `_padding` field. Use `VhostUserInflight::new`
+  to initialize that field automatically.
 
 ### Fixed
 - [[#368]](https://github.com/rust-vmm/vhost/pull/368) Fix docs.rs builds.

@@ -1,16 +1,6 @@
 // Copyright (C) 2019 Alibaba Cloud Computing. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fs::File;
-use std::mem;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
-use std::os::unix::net::UnixStream;
-use std::slice;
-use std::sync::{Arc, Mutex};
-
-use vm_memory::ByteValued;
-
 use super::backend_req::Backend;
 use super::connection::Endpoint;
 use super::gpu_backend_req::GpuBackend;
@@ -19,6 +9,14 @@ use super::message::*;
 use super::PostcopyState;
 use super::{take_single_file, Error, Result};
 use crate::backend::VhostUserMemoryRegionBase;
+use std::fs::File;
+use std::mem;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::slice;
+use std::sync::{Arc, Mutex};
+use zerocopy::{Immutable, IntoBytes};
 
 /// Services provided to the frontend by the backend with interior mutability.
 ///
@@ -937,7 +935,7 @@ impl<S: VhostUserBackendReqHandler> BackendReqHandler<S> {
             for (region, base) in regions.iter().zip(bases) {
                 let mut region = *region;
                 region.user_addr = base;
-                payload.extend_from_slice(region.as_slice());
+                payload.extend_from_slice(region.as_bytes());
             }
             return Ok(Some((VhostUserMemory::new(regions.len() as u32), payload)));
         }
@@ -1183,7 +1181,7 @@ impl<S: VhostUserBackendReqHandler> BackendReqHandler<S> {
         res
     }
 
-    fn send_reply_message<T: ByteValued>(
+    fn send_reply_message<T: IntoBytes + Immutable>(
         &mut self,
         req: &VhostUserMsgHeader<FrontendReq>,
         msg: &T,
@@ -1193,7 +1191,7 @@ impl<S: VhostUserBackendReqHandler> BackendReqHandler<S> {
         Ok(())
     }
 
-    fn send_reply_with_payload<T: ByteValued>(
+    fn send_reply_with_payload<T: IntoBytes + Immutable>(
         &mut self,
         req: &VhostUserMsgHeader<FrontendReq>,
         msg: &T,

@@ -825,9 +825,7 @@ pub mod tests {
 
         let _ = backend.exit_event(0).unwrap();
 
-        let uuid = VhostUserSharedMsg {
-            uuid: Uuid::new_v4(),
-        };
+        let uuid = VhostUserSharedMsg::new(Uuid::new_v4());
         backend.get_shared_object(uuid).unwrap();
 
         let mem = GuestMemoryAtomic::new(
@@ -870,9 +868,7 @@ pub mod tests {
         );
         backend.update_memory(mem.clone()).unwrap();
 
-        let uuid = VhostUserSharedMsg {
-            uuid: Uuid::new_v4(),
-        };
+        let uuid = VhostUserSharedMsg::new(Uuid::new_v4());
         backend.get_shared_object(uuid).unwrap();
 
         let vring = VringRwLock::new(mem, 0x1000).unwrap();

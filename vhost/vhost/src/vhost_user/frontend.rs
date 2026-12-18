@@ -10,8 +10,6 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-
-use vm_memory::ByteValued;
 use vmm_sys_util::eventfd::EventFd;
 
 use super::connection::Endpoint;
@@ -24,6 +22,9 @@ use crate::backend::{
     VringConfigData,
 };
 use crate::{Error, Result};
+#[cfg(feature = "postcopy-frontend")]
+use zerocopy::FromBytes;
+use zerocopy::{Immutable, IntoBytes};
 
 /// Trait for vhost-user frontend to provide extra methods not covered by the VhostBackend yet.
 pub trait VhostUserFrontend: VhostBackend {
@@ -291,8 +292,8 @@ impl VhostBackend for Frontend {
                 .chunks(mem::size_of::<VhostUserMemoryRegion>())
                 .zip(ctx.regions.iter())
             {
-                let reply = VhostUserMemoryRegion::from_slice(chunk)
-                    .ok_or(Error::VhostUserProtocol(VhostUserError::InvalidMessage))?;
+                let reply = VhostUserMemoryRegion::ref_from_bytes(chunk)
+                    .map_err(|_| Error::VhostUserProtocol(VhostUserError::InvalidMessage))?;
                 let (reply_gpa, reply_size) = (reply.guest_phys_addr, reply.memory_size);
                 if reply_gpa != region.guest_phys_addr || reply_size != region.memory_size {
                     return error_code(VhostUserError::InvalidMessage);
@@ -833,7 +834,7 @@ impl FrontendInternal {
         Ok(hdr)
     }
 
-    fn send_request_with_body<T: ByteValued>(
+    fn send_request_with_body<T: IntoBytes + Immutable>(
         &mut self,
         code: FrontendReq,
         msg: &T,
@@ -849,7 +850,7 @@ impl FrontendInternal {
         Ok(hdr)
     }
 
-    fn send_request_with_payload<T: ByteValued>(
+    fn send_request_with_payload<T: IntoBytes + Immutable>(
         &mut self,
         code: FrontendReq,
         msg: &T,
@@ -896,7 +897,7 @@ impl FrontendInternal {
     // Postcopy memory updates are answered with the backend's bases and acked by the frontend,
     // so they must not ask for a REPLY_ACK.
     #[cfg(feature = "postcopy-frontend")]
-    fn send_postcopy_mem_request<T: ByteValued>(
+    fn send_postcopy_mem_request<T: IntoBytes + Immutable>(
         &mut self,
         code: FrontendReq,
         msg: &T,
@@ -913,7 +914,7 @@ impl FrontendInternal {
         res
     }
 
-    fn recv_reply<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    fn recv_reply<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
         hdr: &VhostUserMsgHeader<FrontendReq>,
     ) -> VhostUserResult<T> {
@@ -953,7 +954,7 @@ impl FrontendInternal {
         Ok(())
     }
 
-    fn recv_reply_with_optional_files<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    fn recv_reply_with_optional_files<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
         hdr: &VhostUserMsgHeader<FrontendReq>,
     ) -> VhostUserResult<(T, Option<Vec<File>>)> {
@@ -969,7 +970,7 @@ impl FrontendInternal {
         Ok((body, files))
     }
 
-    fn recv_reply_with_files<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    fn recv_reply_with_files<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
         hdr: &VhostUserMsgHeader<FrontendReq>,
     ) -> VhostUserResult<(T, Option<Vec<File>>)> {
@@ -981,7 +982,7 @@ impl FrontendInternal {
         Ok((body, files))
     }
 
-    fn recv_reply_with_payload<T: ByteValued + Sized + VhostUserMsgValidator + Default>(
+    fn recv_reply_with_payload<T: Sized + VhostUserMsgValidator + Default>(
         &mut self,
         hdr: &VhostUserMsgHeader<FrontendReq>,
     ) -> VhostUserResult<(T, Vec<u8>, Option<Vec<File>>)> {

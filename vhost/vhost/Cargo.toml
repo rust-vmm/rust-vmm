@@ -31,10 +31,11 @@ postcopy-frontend = []
 [dependencies]
 bitflags = "2.4"
 libc = "0.2.39"
-uuid = { version = "1.11.0", default-features = false, features=["v4", "fast-rng"] }
+uuid = { version = "1.11.0", default-features = false, features = ["v4", "fast-rng"] }
+zerocopy = { workspace = true }
 
 vmm-sys-util = { workspace = true }
-vm-memory = { workspace = true, features=["backend-mmap"] }
+vm-memory = { workspace = true, features = ["backend-mmap"] }
 
 [dev-dependencies]
 tempfile = "3.2.0"
@@ -45,10 +46,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(RUSTDOC_disable_feature_co
 
 [package.metadata.cargo-all-features]
 skip_feature_sets = [
-    ["xen", "postcopy"],
-    ["xen", "postcopy-frontend"],
-    # postcopy implies postcopy-frontend, so skip the combination to speed up CI
-    ["postcopy", "postcopy-frontend"],
+  ["xen", "postcopy"],
+  ["xen", "postcopy-frontend"],
+  # postcopy implies postcopy-frontend, so skip the combination to speed up CI
+  ["postcopy", "postcopy-frontend"],
 ]
 
 denylist = ["test-utils"]

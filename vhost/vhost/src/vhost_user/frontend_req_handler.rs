@@ -421,11 +421,11 @@ mod tests {
 
     impl VhostUserFrontendReqHandlerMut for MockFrontendReqHandler {
         fn shared_object_add(&mut self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
-            Ok(!self.shared_objects.insert(uuid.uuid) as u64)
+            Ok(!self.shared_objects.insert(uuid.uuid()) as u64)
         }
 
         fn shared_object_remove(&mut self, uuid: &VhostUserSharedMsg) -> HandlerResult<u64> {
-            Ok(!self.shared_objects.remove(&uuid.uuid) as u64)
+            Ok(!self.shared_objects.remove(&uuid.uuid()) as u64)
         }
 
         fn shared_object_lookup(
@@ -433,7 +433,7 @@ mod tests {
             uuid: &VhostUserSharedMsg,
             _fd: &dyn AsRawFd,
         ) -> HandlerResult<u64> {
-            if self.shared_objects.contains(&uuid.uuid) {
+            if self.shared_objects.contains(&uuid.uuid()) {
                 return Ok(0);
             }
             Ok(1)
@@ -572,19 +572,12 @@ mod tests {
 
         backend.set_shared_object_flag(true);
 
-        let shobj_msg = VhostUserSharedMsg {
-            uuid: Uuid::new_v4(),
-        };
+        let shobj_msg = VhostUserSharedMsg::new(Uuid::new_v4());
         assert!(backend.shared_object_add(&shobj_msg).is_ok());
         assert!(backend.shared_object_add(&shobj_msg).is_ok());
         assert!(backend.shared_object_lookup(&shobj_msg, &fd).is_ok());
         assert!(backend
-            .shared_object_lookup(
-                &VhostUserSharedMsg {
-                    uuid: Uuid::new_v4(),
-                },
-                &fd,
-            )
+            .shared_object_lookup(&VhostUserSharedMsg::new(Uuid::new_v4()), &fd,)
             .is_ok());
         assert!(backend.shared_object_remove(&shobj_msg).is_ok());
         assert!(backend.shared_object_remove(&shobj_msg).is_ok());
@@ -649,19 +642,12 @@ mod tests {
         backend.set_reply_ack_flag(true);
         backend.set_shared_object_flag(true);
 
-        let shobj_msg = VhostUserSharedMsg {
-            uuid: Uuid::new_v4(),
-        };
+        let shobj_msg = VhostUserSharedMsg::new(Uuid::new_v4());
         assert!(backend.shared_object_add(&shobj_msg).is_ok());
         assert!(backend.shared_object_add(&shobj_msg).is_err());
         assert!(backend.shared_object_lookup(&shobj_msg, &fd).is_ok());
         assert!(backend
-            .shared_object_lookup(
-                &VhostUserSharedMsg {
-                    uuid: Uuid::new_v4(),
-                },
-                &fd,
-            )
+            .shared_object_lookup(&VhostUserSharedMsg::new(Uuid::new_v4()), &fd,)
             .is_err());
         assert!(backend.shared_object_remove(&shobj_msg).is_ok());
         assert!(backend.shared_object_remove(&shobj_msg).is_err());

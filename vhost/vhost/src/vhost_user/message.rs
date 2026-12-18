@@ -17,10 +17,12 @@ use std::ops::Deref;
 
 use uuid::Uuid;
 
-use vm_memory::{mmap::NewBitmap, ByteValued, FileOffset, MmapRegion};
+use vm_memory::{mmap::NewBitmap, FileOffset, MmapRegion};
 
 #[cfg(feature = "xen")]
 use vm_memory::{GuestAddress, MmapRange, MmapXenFlags};
+
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::{enum_value, Error, Result};
 use crate::VringConfigData;
@@ -65,7 +67,9 @@ pub(super) trait Req:
 {
 }
 
-pub(super) trait MsgHeader: ByteValued + Copy + Default + VhostUserMsgValidator {
+pub(super) trait MsgHeader:
+    IntoBytes + FromBytes + Immutable + Copy + Default + VhostUserMsgValidator
+{
     type Request: Req;
 
     /// The maximum size of a msg that can be encapsulated by this MsgHeader
@@ -206,7 +210,7 @@ enum_value! {
 impl Req for BackendReq {}
 
 /// Vhost message Validator.
-pub trait VhostUserMsgValidator: ByteValued {
+pub trait VhostUserMsgValidator: FromBytes + IntoBytes {
     /// Validate message syntax only.
     /// It doesn't validate message semantics such as protocol version number and dependency
     /// on feature flags etc.
@@ -236,7 +240,7 @@ bitflags! {
 /// A vhost-user message consists of 3 header fields and an optional payload. All numbers are in the
 /// machine native byte order.
 #[repr(C, packed)]
-#[derive(Copy)]
+#[derive(Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub(super) struct VhostUserMsgHeader<R: Req> {
     request: u32,
     flags: u32,
@@ -364,9 +368,6 @@ impl<R: Req> Default for VhostUserMsgHeader<R> {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserMsgHeader are POD.
-unsafe impl<R: Req> ByteValued for VhostUserMsgHeader<R> {}
-
 impl<T: Req> VhostUserMsgValidator for VhostUserMsgHeader<T> {
     #[allow(clippy::if_same_then_else)]
     fn is_valid(&self) -> bool {
@@ -395,11 +396,14 @@ bitflags! {
     }
 }
 
+/// Vhost-user protocol feature flags.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, FromBytes, IntoBytes, Immutable)]
+#[repr(transparent)]
+pub struct VhostUserProtocolFeatures(u64);
+
 // Bit mask for vhost-user protocol feature flags.
 bitflags! {
-    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-    /// Vhost-user protocol feature flags.
-    pub struct VhostUserProtocolFeatures: u64 {
+    impl VhostUserProtocolFeatures: u64 {
         /// Support multiple queues.
         const MQ = 0x0000_0001;
         /// Support logging through shared memory fd.
@@ -452,17 +456,14 @@ bitflags! {
 }
 
 /// An empty message.
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserEmpty;
-
-// SAFETY: Safe because type is zero size.
-unsafe impl ByteValued for VhostUserEmpty {}
 
 impl VhostUserMsgValidator for VhostUserEmpty {}
 
 /// A generic message to encapsulate a 64-bit value.
 #[repr(transparent)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserU64 {
     /// The encapsulated 64-bit common value.
     pub value: u64,
@@ -475,14 +476,11 @@ impl VhostUserU64 {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserU64 are POD.
-unsafe impl ByteValued for VhostUserU64 {}
-
 impl VhostUserMsgValidator for VhostUserU64 {}
 
 /// Memory region descriptor for the SET_MEM_TABLE request.
 #[repr(C, packed)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserMemory {
     /// Number of memory regions in the payload.
     pub num_regions: u32,
@@ -500,9 +498,6 @@ impl VhostUserMemory {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserMemory are POD.
-unsafe impl ByteValued for VhostUserMemory {}
-
 impl VhostUserMsgValidator for VhostUserMemory {
     #[allow(clippy::if_same_then_else)]
     fn is_valid(&self) -> bool {
@@ -517,7 +512,7 @@ impl VhostUserMsgValidator for VhostUserMemory {
 
 /// Memory region descriptors as payload for the SET_MEM_TABLE request.
 #[repr(C, packed)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserMemoryRegion {
     /// Guest physical address of the memory region.
     pub guest_phys_addr: u64,
@@ -619,9 +614,6 @@ impl VhostUserMemoryRegion {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserMemoryRegion are POD.
-unsafe impl ByteValued for VhostUserMemoryRegion {}
-
 impl VhostUserMsgValidator for VhostUserMemoryRegion {
     fn is_valid(&self) -> bool {
         self.is_valid()
@@ -634,7 +626,7 @@ pub type VhostUserMemoryPayload = Vec<VhostUserMemoryRegion>;
 /// Single memory region descriptor as payload for ADD_MEM_REG and REM_MEM_REG
 /// requests.
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserSingleMemoryRegion {
     /// Padding for correct alignment
     padding: u64,
@@ -691,13 +683,11 @@ impl VhostUserSingleMemoryRegion {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserSingleMemoryRegion are POD.
-unsafe impl ByteValued for VhostUserSingleMemoryRegion {}
 impl VhostUserMsgValidator for VhostUserSingleMemoryRegion {}
 
 /// Get shared memory regions configuration.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserShMemConfig {
     /// Total number of shared memory regions
     pub nregions: u32,
@@ -729,13 +719,11 @@ impl VhostUserShMemConfig {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserShMemConfig are POD.
-unsafe impl ByteValued for VhostUserShMemConfig {}
 impl VhostUserMsgValidator for VhostUserShMemConfig {}
 
 /// Vring state descriptor.
 #[repr(C, packed)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserVringState {
     /// Vring index.
     pub index: u32,
@@ -749,9 +737,6 @@ impl VhostUserVringState {
         VhostUserVringState { index, num }
     }
 }
-
-// SAFETY: Safe because all fields of VhostUserVringState are POD.
-unsafe impl ByteValued for VhostUserVringState {}
 
 impl VhostUserMsgValidator for VhostUserVringState {}
 
@@ -767,7 +752,7 @@ bitflags! {
 
 /// Vring address descriptor.
 #[repr(C, packed)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserVringAddr {
     /// Vring index.
     pub index: u32,
@@ -818,9 +803,6 @@ impl VhostUserVringAddr {
     }
 }
 
-// SAFETY: Safe because all fields of VhostUserVringAddr are POD.
-unsafe impl ByteValued for VhostUserVringAddr {}
-
 impl VhostUserMsgValidator for VhostUserVringAddr {
     #[allow(clippy::if_same_then_else)]
     fn is_valid(&self) -> bool {
@@ -837,11 +819,14 @@ impl VhostUserMsgValidator for VhostUserVringAddr {
     }
 }
 
+/// Flags for the device configuration message.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, FromBytes, IntoBytes, Immutable)]
+#[repr(transparent)]
+pub struct VhostUserConfigFlags(u32);
+
 // Bit mask for the vhost-user device configuration message.
 bitflags! {
-    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-    /// Flags for the device configuration message.
-    pub struct VhostUserConfigFlags: u32 {
+    impl VhostUserConfigFlags: u32 {
         /// Vhost frontend messages used for writeable fields.
         const WRITABLE = 0x1;
         /// Vhost frontend messages used for live migration.
@@ -851,7 +836,7 @@ bitflags! {
 
 /// Message to read/write device configuration space.
 #[repr(C, packed)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserConfig {
     /// Offset of virtio device's configuration space.
     pub offset: u32,
@@ -871,9 +856,6 @@ impl VhostUserConfig {
         }
     }
 }
-
-// SAFETY: Safe because all fields of VhostUserConfig are POD.
-unsafe impl ByteValued for VhostUserConfig {}
 
 impl VhostUserMsgValidator for VhostUserConfig {
     #[allow(clippy::if_same_then_else)]
@@ -897,7 +879,7 @@ pub type VhostUserConfigPayload = Vec<u8>;
 /// Single memory region descriptor as payload for ADD_MEM_REG and REM_MEM_REG
 /// requests.
 #[repr(C)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserInflight {
     /// Size of the area to track inflight I/O.
     pub mmap_size: u64,
@@ -907,6 +889,13 @@ pub struct VhostUserInflight {
     pub num_queues: u16,
     /// Size of virtqueues.
     pub queue_size: u16,
+    /// Padding for architectures with 8 bytes alignment for u64.
+    // The QEMU definition has 4 bytes of padding on architectures where u64 requires an alignment of 8 bytes.
+    pub _padding: [u8; const {
+        // The size of all struct fields summed up.
+        let size = 2 * size_of::<u64>() + 2 * size_of::<u16>();
+        size % align_of::<u64>()
+    }],
 }
 
 impl VhostUserInflight {
@@ -917,12 +906,10 @@ impl VhostUserInflight {
             mmap_offset,
             num_queues,
             queue_size,
+            _padding: Default::default(),
         }
     }
 }
-
-// SAFETY: Safe because all fields of VhostUserInflight are POD.
-unsafe impl ByteValued for VhostUserInflight {}
 
 impl VhostUserMsgValidator for VhostUserInflight {
     fn is_valid(&self) -> bool {
@@ -935,7 +922,7 @@ impl VhostUserMsgValidator for VhostUserInflight {
 
 /// Single memory region descriptor as payload for SET_LOG_BASE request.
 #[repr(C)]
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserLog {
     /// Size of the area to log dirty pages.
     pub mmap_size: u64,
@@ -952,9 +939,6 @@ impl VhostUserLog {
         }
     }
 }
-
-// SAFETY: Safe because all fields of VhostUserLog are POD.
-unsafe impl ByteValued for VhostUserLog {}
 
 impl VhostUserMsgValidator for VhostUserLog {
     fn is_valid(&self) -> bool {
@@ -987,40 +971,50 @@ enum_value! {
 
 /// Contains UUID to interact with associated virtio shared object.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserSharedMsg {
     /// UUID of the shared object
-    pub uuid: Uuid,
+    // The `uuid` crate does not support `zerocopy` without setting a compiler flag.
+    // The compiler flag would need to be set by every user of the crate.
+    // To avoid that, we use the bytes representation.
+    // See: https://docs.rs/uuid/latest/uuid/index.html#unstable-features
+    uuid: uuid::Bytes,
 }
 
-// SAFETY: Safe because VhostUserSharedMsg is a
-// fixed-size array internally and there is no
-// compiler-inserted padding.
-unsafe impl ByteValued for VhostUserSharedMsg {}
+impl VhostUserSharedMsg {
+    /// Creates a new [`VhostUserSharedMsg`] from an [`Uuid`].
+    pub fn new(uuid: Uuid) -> Self {
+        Self {
+            uuid: uuid.into_bytes(),
+        }
+    }
+
+    /// Returns the [`Uuid`].
+    pub fn uuid(&self) -> Uuid {
+        Uuid::from_bytes(self.uuid)
+    }
+
+    /// Sets the [`Uuid`].
+    pub fn set_uuid(&mut self, uuid: Uuid) {
+        self.uuid = uuid.into_bytes()
+    }
+}
 
 impl VhostUserMsgValidator for VhostUserSharedMsg {
     fn is_valid(&self) -> bool {
-        !(self.uuid.is_nil() || self.uuid.is_max())
+        !(self.uuid().is_nil() || self.uuid().is_max())
     }
 }
 
 /// Query/send virtio-fs migration state
-// Note: this struct is not defined as `packed` in the SPEC and although
-// it is not necessary, since the struct has no padding, it simplifies
-// reviewing it because it is a requirement for implementing `ByteValued`.
-#[repr(C, packed)]
-#[derive(Clone, Copy, Default)]
+#[repr(C)]
+#[derive(Clone, Copy, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserTransferDeviceState {
     /// Direction of state transfer (save/load)
     pub direction: u32,
     /// Migration phase during which the transfer takes place
     pub phase: u32,
 }
-
-// SAFETY: Safe because VhostUserTransferDeviceState is a POD
-// (i.e., none of its fields are references or raw pointers),
-// and there is no compiler-inserted padding.
-unsafe impl ByteValued for VhostUserTransferDeviceState {}
 
 impl VhostUserTransferDeviceState {
     /// Create a new instance.
@@ -1052,7 +1046,7 @@ bitflags! {
 
 /// Backend request to mmap a file-backed buffer into guest memory
 #[repr(C, packed)]
-#[derive(Debug, Copy, Clone, Default)]
+#[derive(Debug, Copy, Clone, Default, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct VhostUserMMap {
     /// Shared memory region ID.
     pub shmid: u8,
@@ -1067,9 +1061,6 @@ pub struct VhostUserMMap {
     /// Flags for the mmap operation
     pub flags: u64,
 }
-
-// SAFETY: Safe because all fields of VhostUserMMap are POD.
-unsafe impl ByteValued for VhostUserMMap {}
 
 impl VhostUserMsgValidator for VhostUserMMap {
     fn is_valid(&self) -> bool {

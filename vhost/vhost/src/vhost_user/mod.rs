@@ -517,9 +517,7 @@ mod tests {
             .unwrap();
 
         frontend
-            .get_shared_object(&VhostUserSharedMsg {
-                uuid: Uuid::new_v4(),
-            })
+            .get_shared_object(&VhostUserSharedMsg::new(Uuid::new_v4()))
             .unwrap();
         let num = frontend.get_queue_num().unwrap();
         assert_eq!(num, 2);

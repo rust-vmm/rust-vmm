@@ -305,6 +305,7 @@ impl VhostUserBackendReqHandlerMut for DummyBackendReqHandler {
                 mmap_offset: 0,
                 num_queues: inflight.num_queues,
                 queue_size: inflight.queue_size,
+                _padding: Default::default(),
             },
             file,
         ))
