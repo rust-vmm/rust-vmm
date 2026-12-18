@@ -2,12 +2,24 @@
 
 ## Added
 - [[#122](https://github.com/rust-vmm/rust-vmm/pull/122)] Add ELF loading support for aarch64 and riscv64
+- [[#220](https://github.com/rust-vmm/rust-vmm/pull/220)] Support loading
+  relocatable PVH kernels at an offset. `Elf::pvh_relocation()` reads the
+  physical relocation constraints that a kernel advertises with the
+  `XEN_ELFNOTE_PHYS32_RELOC` ELF note (`x86_64` Linux v6.12+ with
+  `CONFIG_PVH`). VMMs can use them to pick a load offset, for example to
+  implement physical KASLR for PVH boot.
 
 ## Changed
 - [[#122](https://github.com/rust-vmm/rust-vmm/pull/122)] moved `load_dtb` from `linux_loader::loader::pe`
   to `linux_loader::loader` to allow using it with just the `elf` feature enabled. It was already re-exported
   from here, but users accessing it through the old path must now migrate to the new location. Enum variants
   on `linux_loader::loader::pe::Error` related to loading DTBs were moved to `linux_loader::loader::Error`.
+- [[#220](https://github.com/rust-vmm/rust-vmm/pull/220)] `Elf::load()`
+  with a `kernel_offset` no longer always reports
+  `PvhBootCapability::PvhEntryIgnored`. For kernels that advertise
+  `XEN_ELFNOTE_PHYS32_RELOC` (`x86_64` Linux v6.12+ with `CONFIG_PVH`), it
+  reports `PvhEntryPresent` with the entry point moved by `kernel_offset` when
+  the offset satisfies the kernel's constraints.
 
 # [v0.14.0]
 

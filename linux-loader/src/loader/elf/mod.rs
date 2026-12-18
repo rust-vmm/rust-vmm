@@ -141,6 +141,97 @@ impl fmt::Display for PvhBootCapability {
     }
 }
 
+/// Physical relocation constraints of a PVH kernel.
+///
+/// A kernel advertises them with the `XEN_ELFNOTE_PHYS32_RELOC` ELF note, which tells the VMM
+/// that the kernel can relocate itself when it is loaded at a guest physical address other than
+/// the one it was linked at. Linux adds this note to `x86_64` kernels built with `CONFIG_PVH`,
+/// since v6.12.
+///
+/// Use [`Elf::pvh_relocation`] to read the constraints of an image, pick an offset from
+/// [`PvhRelocation::valid_offsets`] (randomly, to implement physical KASLR) and pass it as
+/// `kernel_offset` to [`Elf::load`].
+///
+/// Only [`Elf::pvh_relocation`] creates values of this type, so [`align`](Self::align) is always
+/// a nonzero power of two and [`image_end`](Self::image_end) is always greater than
+/// [`image_start`](Self::image_start). Offsets are added to the link address, so only load
+/// addresses at or above `image_start` are considered, even if [`min_addr`](Self::min_addr) is
+/// lower.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PvhRelocation {
+    align: u64,
+    min_addr: u64,
+    max_addr: u64,
+    image_start: u64,
+    image_end: u64,
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl PvhRelocation {
+    /// Required alignment of the guest physical address at which the image starts. Always a
+    /// nonzero power of two.
+    pub fn align(&self) -> u64 {
+        self.align
+    }
+
+    /// Lowest guest physical address at which the image may start.
+    pub fn min_addr(&self) -> u64 {
+        self.min_addr
+    }
+
+    /// Highest guest physical address that the last byte of the image may occupy.
+    pub fn max_addr(&self) -> u64 {
+        self.max_addr
+    }
+
+    /// Guest physical address at which the image starts when loaded without an offset: the
+    /// lowest `p_paddr` of its loadable segments.
+    pub fn image_start(&self) -> u64 {
+        self.image_start
+    }
+
+    /// Guest physical address right after the end of the image when loaded without an offset:
+    /// the highest `p_paddr + p_memsz` of its loadable segments.
+    pub fn image_end(&self) -> u64 {
+        self.image_end
+    }
+
+    /// Returns whether loading the image with `kernel_offset` set to `offset` satisfies the
+    /// relocation constraints.
+    pub fn is_valid_offset(&self, offset: u64) -> bool {
+        let (Some(start), Some(last)) = (
+            self.image_start.checked_add(offset),
+            (self.image_end - 1).checked_add(offset),
+        ) else {
+            return false;
+        };
+        start % self.align == 0 && start >= self.min_addr && last <= self.max_addr
+    }
+
+    /// Returns all offsets for which [`is_valid_offset`] holds, in increasing order.
+    ///
+    /// [`is_valid_offset`]: PvhRelocation::is_valid_offset
+    pub fn valid_offsets(&self) -> impl Iterator<Item = u64> + Clone {
+        let align = self.align;
+        let image_size = self.image_end - self.image_start;
+        let first_start = align_up(std::cmp::max(self.image_start, self.min_addr), align).ok();
+        let last_start = self
+            .max_addr
+            .checked_add(1)
+            .and_then(|end| end.checked_sub(image_size))
+            .map(|start| start & !(align - 1));
+
+        let (first_offset, count) = match (first_start, last_start) {
+            (Some(first), Some(last)) if first <= last => {
+                (first - self.image_start, (last - first) / align + 1)
+            }
+            _ => (0, 0),
+        };
+        (0..count).map(move |i| first_offset + i * align)
+    }
+}
+
 /// Raw ELF (a.k.a. vmlinux) kernel image support.
 pub struct Elf;
 
@@ -171,6 +262,85 @@ impl Elf {
         }
         Ok(())
     }
+
+    /// Reads and validates the ELF header, then reads the program headers.
+    fn read_headers<F>(kernel_image: &mut F) -> Result<(elf::Elf64_Ehdr, Vec<elf::Elf64_Phdr>)>
+    where
+        F: Read + Seek,
+    {
+        kernel_image.rewind().map_err(|_| Error::SeekElfStart)?;
+
+        let mut ehdr = elf::Elf64_Ehdr::default();
+        kernel_image
+            .read_exact(ehdr.as_mut_slice())
+            .map_err(|_| Error::ReadElfHeader)?;
+
+        // Sanity checks.
+        Self::validate_header(&ehdr)?;
+
+        kernel_image
+            .seek(SeekFrom::Start(ehdr.e_phoff))
+            .map_err(|_| Error::SeekProgramHeader)?;
+
+        let mut phdrs: Vec<elf::Elf64_Phdr> = vec![];
+        for _ in 0usize..ehdr.e_phnum as usize {
+            let mut phdr = elf::Elf64_Phdr::default();
+            kernel_image
+                .read_exact(phdr.as_mut_slice())
+                .map_err(|_| Error::ReadProgramHeader)?;
+            phdrs.push(phdr);
+        }
+
+        Ok((ehdr, phdrs))
+    }
+
+    /// Reads the PVH notes from the `PT_NOTE` segments of the image. If there is more than one
+    /// such segment, the last one wins. Returns `None` if the image has no `PT_NOTE` segment.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn read_pvh_notes<F>(
+        phdrs: &[elf::Elf64_Phdr],
+        kernel_image: &mut F,
+    ) -> Result<Option<PvhNotes>>
+    where
+        F: Read + Seek,
+    {
+        let mut notes = None;
+        for phdr in phdrs.iter().filter(|phdr| phdr.p_type == elf::PT_NOTE) {
+            notes = Some(parse_elf_note(phdr, kernel_image)?);
+        }
+        Ok(notes)
+    }
+
+    /// Reads the physical relocation constraints of a PVH kernel image.
+    ///
+    /// Returns `None` if the image does not have a PVH entry point or does not advertise
+    /// support for relocation through the `XEN_ELFNOTE_PHYS32_RELOC` ELF note. See
+    /// [`PvhRelocation`] for how to use the result.
+    ///
+    /// # Arguments
+    ///
+    /// * `kernel_image` - Input vmlinux image.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use std::io::Cursor;
+    /// # use linux_loader::loader::elf::Elf;
+    /// let kernel_image = include_bytes!("test_elfnote.bin");
+    /// // This image has a PVH entry point, but cannot be relocated.
+    /// assert_eq!(Elf::pvh_relocation(&mut Cursor::new(kernel_image)).unwrap(), None);
+    /// ```
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub fn pvh_relocation<F>(kernel_image: &mut F) -> Result<Option<PvhRelocation>>
+    where
+        F: Read + Seek,
+    {
+        let (_, phdrs) = Self::read_headers(kernel_image)?;
+        match Self::read_pvh_notes(&phdrs, kernel_image)? {
+            Some(notes) if notes.entry.is_some() => notes.relocation(&phdrs),
+            _ => Ok(None),
+        }
+    }
 }
 
 impl KernelLoader for Elf {
@@ -178,8 +348,10 @@ impl KernelLoader for Elf {
     ///
     /// By default, the kernel is loaded into guest memory at offset `phdr.p_paddr` specified
     /// by the elf image. When used, `kernel_offset` specifies a fixed offset from `phdr.p_paddr`
-    /// at which to load the kernel. If `kernel_offset` is requested, the `pvh_entry_addr` field
-    /// of the result will not be populated.
+    /// at which to load the kernel. If `kernel_offset` is requested, the `pvh_boot_cap` field
+    /// of the result is [`PvhBootCapability::PvhEntryIgnored`], unless the image advertises
+    /// [`PvhRelocation`] constraints that `kernel_offset` satisfies. In that case, it holds the
+    /// PVH entry point moved by `kernel_offset`.
     ///
     /// # Arguments
     ///
@@ -221,15 +393,8 @@ impl KernelLoader for Elf {
     where
         F: Read + ReadVolatile + Seek,
     {
-        kernel_image.rewind().map_err(|_| Error::SeekElfStart)?;
+        let (ehdr, phdrs) = Self::read_headers(kernel_image)?;
 
-        let mut ehdr = elf::Elf64_Ehdr::default();
-        kernel_image
-            .read_exact(ehdr.as_mut_slice())
-            .map_err(|_| Error::ReadElfHeader)?;
-
-        // Sanity checks.
-        Self::validate_header(&ehdr)?;
         if let Some(addr) = highmem_start_address {
             if (ehdr.e_entry) < addr.raw_value() {
                 return Err(Error::InvalidEntryAddress.into());
@@ -249,37 +414,40 @@ impl KernelLoader for Elf {
             ..Default::default()
         };
 
-        kernel_image
-            .seek(SeekFrom::Start(ehdr.e_phoff))
-            .map_err(|_| Error::SeekProgramHeader)?;
-
-        let mut phdrs: Vec<elf::Elf64_Phdr> = vec![];
-        for _ in 0usize..ehdr.e_phnum as usize {
-            let mut phdr = elf::Elf64_Phdr::default();
-            kernel_image
-                .read_exact(phdr.as_mut_slice())
-                .map_err(|_| Error::ReadProgramHeader)?;
-            phdrs.push(phdr);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            // With an offset, the PVH notes only matter if they describe a valid relocation. As before
+            // they were parsed, a malformed note then just means that the PVH entry point is ignored.
+            let notes = match kernel_offset {
+                None => Self::read_pvh_notes(&phdrs, kernel_image)?,
+                Some(_) => Self::read_pvh_notes(&phdrs, kernel_image).unwrap_or_default(),
+            };
+            if let Some(notes) = notes {
+                loader_result.pvh_boot_cap = match (kernel_offset, notes.entry) {
+                    (None, Some(entry)) => PvhBootCapability::PvhEntryPresent(entry),
+                    (None, None) => PvhBootCapability::PvhEntryNotPresent,
+                    // A PVH kernel is entered with paging disabled at the physical address of its
+                    // entry point, so it has to be loaded at the address it was linked at unless it
+                    // advertises that it can relocate itself. In that case, the entry point moves by
+                    // the same offset as the rest of the image.
+                    (Some(offset), Some(entry)) => match notes.relocation(&phdrs).ok().flatten() {
+                        Some(reloc) if reloc.is_valid_offset(offset.raw_value()) => {
+                            PvhBootCapability::PvhEntryPresent(
+                                entry
+                                    .checked_add(offset.raw_value())
+                                    .ok_or(Error::Overflow)?,
+                            )
+                        }
+                        _ => PvhBootCapability::PvhEntryIgnored,
+                    },
+                    (Some(_), None) => PvhBootCapability::PvhEntryIgnored,
+                };
+            }
         }
 
         // Read in each section pointed to by the program headers.
         for phdr in phdrs {
             if phdr.p_type != elf::PT_LOAD || phdr.p_filesz == 0 {
-                #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-                if phdr.p_type == elf::PT_NOTE {
-                    // The PVH boot protocol currently requires that the kernel is loaded at
-                    // the default kernel load address in guest memory (specified at kernel
-                    // build time by the value of CONFIG_PHYSICAL_START). Therefore, only
-                    // attempt to use PVH if an offset from the default load address has not
-                    // been requested using the kernel_offset parameter.
-                    if let Some(_offset) = kernel_offset {
-                        loader_result.pvh_boot_cap = PvhBootCapability::PvhEntryIgnored;
-                    } else {
-                        // If kernel_offset is not requested, check if PVH entry point is present
-                        loader_result.pvh_boot_cap = parse_elf_note(&phdr, kernel_image)?;
-                    }
-                }
-
                 continue;
             }
 
@@ -321,20 +489,107 @@ impl KernelLoader for Elf {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const PVH_NOTE_STR_SZ: usize = 4;
 
-/// Examines a supplied elf program header of type `PT_NOTE` to determine if it contains an entry
-/// of type `XEN_ELFNOTE_PHYS32_ENTRY` (0x12). Notes of this type encode a physical 32-bit entry
-/// point address into the kernel, which is used when launching guests in 32-bit (protected) mode
-/// with paging disabled, as described by the PVH boot protocol.
-/// Returns the encoded entry point address, or `None` if no `XEN_ELFNOTE_PHYS32_ENTRY` entries
-/// are found in the note header.
+// Defaults for the values of `XEN_ELFNOTE_PHYS32_RELOC`, as documented in
+// `xen/include/public/elfnote.h`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn parse_elf_note<F>(phdr: &elf::Elf64_Phdr, kernel_image: &mut F) -> Result<PvhBootCapability>
+const PVH_RELOC_DEFAULT_ALIGN: u64 = 0x20_0000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const PVH_RELOC_MIN_SEGMENT_ALIGN: u64 = 0x1000;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+const PVH_RELOC_DEFAULT_MAX_ADDR: u64 = 0xffff_ffff;
+
+/// PVH related ELF notes found in a `PT_NOTE` segment.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[derive(Debug, Default)]
+struct PvhNotes {
+    /// Entry point encoded by `XEN_ELFNOTE_PHYS32_ENTRY`.
+    entry: Option<GuestAddress>,
+    /// Values encoded by `XEN_ELFNOTE_PHYS32_RELOC`, if the note is present. The note holds
+    /// up to three 32-bit values: the alignment, the minimum address and the maximum address.
+    reloc: Option<[Option<u32>; 3]>,
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl PvhNotes {
+    /// Builds the relocation constraints from `XEN_ELFNOTE_PHYS32_RELOC`, filling in the
+    /// documented defaults for the values that the note leaves out. Returns `None` if the note
+    /// is not present or if the image has nothing to load.
+    fn relocation(&self, phdrs: &[elf::Elf64_Phdr]) -> Result<Option<PvhRelocation>> {
+        let Some([align, min_addr, max_addr]) = self.reloc else {
+            return Ok(None);
+        };
+
+        let mut extent: Option<(u64, u64)> = None;
+        for phdr in phdrs
+            .iter()
+            .filter(|phdr| phdr.p_type == elf::PT_LOAD && phdr.p_memsz != 0)
+        {
+            let end = phdr
+                .p_paddr
+                .checked_add(phdr.p_memsz)
+                .ok_or(Error::Overflow)?;
+            extent = Some(match extent {
+                None => (phdr.p_paddr, end),
+                Some((start, prev_end)) => (
+                    std::cmp::min(start, phdr.p_paddr),
+                    std::cmp::max(prev_end, end),
+                ),
+            });
+        }
+        let Some((image_start, image_end)) = extent else {
+            return Ok(None);
+        };
+
+        let align = match align {
+            Some(align) if u64::from(align).is_power_of_two() => u64::from(align),
+            Some(_) => return Err(Error::InvalidPvhNote.into()),
+            // Without an alignment in the note, use the largest alignment of the loadable
+            // segments, if it is at least 4 KiB.
+            None => match phdrs
+                .iter()
+                .filter(|phdr| phdr.p_type == elf::PT_LOAD)
+                .map(|phdr| phdr.p_align)
+                .max()
+            {
+                Some(align) if align >= PVH_RELOC_MIN_SEGMENT_ALIGN => {
+                    if !align.is_power_of_two() {
+                        return Err(Error::Align.into());
+                    }
+                    align
+                }
+                _ => PVH_RELOC_DEFAULT_ALIGN,
+            },
+        };
+
+        Ok(Some(PvhRelocation {
+            align,
+            min_addr: min_addr.map_or(0, u64::from),
+            max_addr: max_addr.map_or(PVH_RELOC_DEFAULT_MAX_ADDR, u64::from),
+            image_start,
+            image_end,
+        }))
+    }
+}
+
+/// Examines a supplied elf program header of type `PT_NOTE` for the ELF notes of the PVH boot
+/// protocol:
+/// - `XEN_ELFNOTE_PHYS32_ENTRY` (0x12) encodes a physical 32-bit entry point address into the
+///   kernel, which is used when launching guests in 32-bit (protected) mode with paging
+///   disabled.
+/// - `XEN_ELFNOTE_PHYS32_RELOC` (0x13) tells that the kernel can be loaded at a different
+///   physical address than the one it was linked at, and encodes constraints on that address.
+///
+/// If a note is present more than once, the first one is used.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn parse_elf_note<F>(phdr: &elf::Elf64_Phdr, kernel_image: &mut F) -> Result<PvhNotes>
 where
-    F: Read + ReadVolatile + Seek,
+    F: Read + Seek,
 {
     // Type of note header that encodes a 32-bit entry point address to boot a guest kernel using
     // the PVH boot protocol.
     const XEN_ELFNOTE_PHYS32_ENTRY: u32 = 18;
+    // Type of note header that encodes the physical relocation constraints of a PVH kernel.
+    const XEN_ELFNOTE_PHYS32_RELOC: u32 = 19;
 
     // Alignment of ELF notes, starting address of name field and descriptor field have a 4-byte
     // alignment.
@@ -344,31 +599,54 @@ where
     //  - Linux implementations, https://elixir.bootlin.com/linux/v6.1/source/include/linux/elfnote.h#L56
     const ELFNOTE_ALIGN: u64 = 4;
 
-    // Seek to the beginning of the note segment.
-    kernel_image
-        .seek(SeekFrom::Start(phdr.p_offset))
-        .map_err(|_| Error::SeekNoteHeader)?;
-
-    // Now that the segment has been found, we must locate an ELF note with the correct type that
-    // encodes the PVH entry point if there is one.
+    let mut notes = PvhNotes::default();
     let mut nhdr: elf::Elf64_Nhdr = Default::default();
     let mut read_size: usize = 0;
     let nhdr_sz = mem::size_of::<elf::Elf64_Nhdr>();
 
     while read_size < phdr.p_filesz as usize {
         kernel_image
+            // The conversion here does not truncate, since `read_size` is of `usize` type, which
+            // can be at maximum 8 bytes long.
+            .seek(SeekFrom::Start(phdr.p_offset + read_size as u64))
+            .map_err(|_| Error::SeekNoteHeader)?;
+        kernel_image
             .read_exact(nhdr.as_mut_slice())
             .map_err(|_| Error::ReadNoteHeader)?;
 
         // Check if the note header's name and type match the ones specified by the PVH ABI.
-        if nhdr.n_type == XEN_ELFNOTE_PHYS32_ENTRY && nhdr.n_namesz as usize == PVH_NOTE_STR_SZ {
+        if (nhdr.n_type == XEN_ELFNOTE_PHYS32_ENTRY || nhdr.n_type == XEN_ELFNOTE_PHYS32_RELOC)
+            && nhdr.n_namesz as usize == PVH_NOTE_STR_SZ
+        {
             let mut buf = [0u8; PVH_NOTE_STR_SZ];
             kernel_image
                 .read_exact(&mut buf)
                 .map_err(|_| Error::ReadNoteHeader)?;
+            // The name field is already 4-byte aligned, so the descriptor field follows it.
             if buf == *b"Xen\0" {
-                break;
+                if nhdr.n_type == XEN_ELFNOTE_PHYS32_ENTRY && notes.entry.is_none() {
+                    // The PVH entry point is a 32-bit address, so the descriptor field must be
+                    // capable of storing all such addresses.
+                    if (nhdr.n_descsz as usize) < mem::size_of::<u32>() {
+                        return Err(Error::InvalidPvhNote.into());
+                    }
+                    // Read 32-bit address stored in the PVH note descriptor field.
+                    notes.entry = Some(GuestAddress(read_u32(kernel_image)?.into()));
+                } else if nhdr.n_type == XEN_ELFNOTE_PHYS32_RELOC && notes.reloc.is_none() {
+                    // All values of this note are optional.
+                    let mut values = [None; 3];
+                    let count = nhdr.n_descsz as usize / mem::size_of::<u32>();
+                    for value in values.iter_mut().take(count) {
+                        *value = Some(read_u32(kernel_image)?);
+                    }
+                    notes.reloc = Some(values);
+                }
             }
+        }
+
+        // Stop once both notes are found, so that anything malformed after them doesn't matter.
+        if notes.entry.is_some() && notes.reloc.is_some() {
+            break;
         }
 
         // Skip the note header plus the size of its fields (with alignment).
@@ -388,45 +666,19 @@ where
             .and_then(|read_size| read_size.checked_add(namesz_aligned as usize))
             .and_then(|read_size| read_size.checked_add(descsz_aligned as usize))
             .ok_or(Error::Overflow)?;
-
-        kernel_image
-            // The conversion here does not truncate, since `read_size` is of `usize` type, which
-            // can be at maximum 8 bytes long.
-            .seek(SeekFrom::Start(phdr.p_offset + read_size as u64))
-            .map_err(|_| Error::SeekNoteHeader)?;
     }
 
-    if read_size >= phdr.p_filesz as usize {
-        // PVH ELF note not found, nothing else to do.
-        return Ok(PvhBootCapability::PvhEntryNotPresent);
-    }
+    Ok(notes)
+}
 
-    // Otherwise the correct note type was found.
-    // The note header struct has already been read, so we can seek from the current position and
-    // just skip the name field contents.
+/// Reads a little-endian `u32` from a note descriptor field.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn read_u32<F: Read>(kernel_image: &mut F) -> Result<u32> {
+    let mut bytes = [0; mem::size_of::<u32>()];
     kernel_image
-        .seek(SeekFrom::Current(
-            // Safe conversion since it is not losing data.
-            align_up(u64::from(nhdr.n_namesz), ELFNOTE_ALIGN)? as i64 - PVH_NOTE_STR_SZ as i64,
-        ))
-        .map_err(|_| Error::SeekNoteHeader)?;
-
-    // The PVH entry point is a 32-bit address, so the descriptor field must be capable of storing
-    // all such addresses.
-    if (nhdr.n_descsz as usize) < mem::size_of::<u32>() {
-        return Err(Error::InvalidPvhNote.into());
-    }
-
-    let mut pvh_addr_bytes = [0; mem::size_of::<u32>()];
-
-    // Read 32-bit address stored in the PVH note descriptor field.
-    kernel_image
-        .read_exact(&mut pvh_addr_bytes)
+        .read_exact(&mut bytes)
         .map_err(|_| Error::ReadNoteHeader)?;
-
-    Ok(PvhBootCapability::PvhEntryPresent(GuestAddress(
-        u32::from_le_bytes(pvh_addr_bytes).into(),
-    )))
+    Ok(u32::from_le_bytes(bytes))
 }
 
 /// Align address upwards. Adapted from x86_64 crate:
@@ -493,6 +745,26 @@ mod tests {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn make_elfnote_bad_align() -> Vec<u8> {
         include_bytes!("test_bad_align.bin").to_vec()
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn make_pvh_reloc() -> Vec<u8> {
+        include_bytes!("test_pvh_reloc.bin").to_vec()
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn make_pvh_reloc_align_only() -> Vec<u8> {
+        include_bytes!("test_pvh_reloc_align_only.bin").to_vec()
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn make_pvh_reloc_empty() -> Vec<u8> {
+        include_bytes!("test_pvh_reloc_empty.bin").to_vec()
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn make_pvh_reloc_bad_align() -> Vec<u8> {
+        include_bytes!("test_pvh_reloc_bad_align.bin").to_vec()
     }
 
     #[test]
@@ -689,6 +961,219 @@ mod tests {
                 None
             )
             .err()
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn test_pvh_relocation() {
+        // Alignment, minimum and maximum addresses all come from the note.
+        let reloc = Elf::pvh_relocation(&mut Cursor::new(&make_pvh_reloc()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reloc,
+            PvhRelocation {
+                align: 0x20_0000,
+                min_addr: 0x20_0000,
+                max_addr: 0xff_ffff,
+                image_start: 0x20_0000,
+                image_end: 0x20_0100,
+            }
+        );
+        assert_eq!(reloc.align(), 0x20_0000);
+        assert_eq!(reloc.min_addr(), 0x20_0000);
+        assert_eq!(reloc.max_addr(), 0xff_ffff);
+        assert_eq!(reloc.image_start(), 0x20_0000);
+        assert_eq!(reloc.image_end(), 0x20_0100);
+        let offsets: Vec<u64> = reloc.valid_offsets().collect();
+        assert_eq!(offsets, (0..=6).map(|i| i * 0x20_0000).collect::<Vec<_>>());
+        assert!(offsets.iter().all(|&offset| reloc.is_valid_offset(offset)));
+        // Not aligned.
+        assert!(!reloc.is_valid_offset(0x10_0000));
+        // The last byte of the image would be past the maximum address.
+        assert!(!reloc.is_valid_offset(0xe0_0000));
+        // Overflow.
+        assert!(!reloc.is_valid_offset(u64::MAX));
+
+        // Only the alignment comes from the note. The image is not aligned to it at its link
+        // address, so offset 0 is not valid.
+        let reloc = Elf::pvh_relocation(&mut Cursor::new(&make_pvh_reloc_align_only()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloc.align(), 0x40_0000);
+        assert_eq!(reloc.min_addr(), 0);
+        assert_eq!(reloc.max_addr(), 0xffff_ffff);
+        assert!(!reloc.is_valid_offset(0));
+        assert_eq!(reloc.valid_offsets().next(), Some(0x20_0000));
+        assert_eq!(reloc.valid_offsets().last(), Some(0xffa0_0000));
+
+        // Empty note: the alignment comes from the loadable segment.
+        let reloc = Elf::pvh_relocation(&mut Cursor::new(&make_pvh_reloc_empty()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloc.align(), 0x1000);
+        assert_eq!(reloc.min_addr(), 0);
+        assert_eq!(reloc.max_addr(), 0xffff_ffff);
+        assert_eq!(reloc.valid_offsets().next(), Some(0));
+        assert_eq!(reloc.valid_offsets().last(), Some(0xffdf_f000));
+
+        // The alignment is not a power of two.
+        assert_eq!(
+            Some(KernelLoaderError::Elf(Error::InvalidPvhNote)),
+            Elf::pvh_relocation(&mut Cursor::new(&make_pvh_reloc_bad_align())).err()
+        );
+
+        // PVH entry point but no relocation note.
+        assert_eq!(
+            Elf::pvh_relocation(&mut Cursor::new(&make_elfnote())).unwrap(),
+            None
+        );
+        // No notes at all.
+        assert_eq!(
+            Elf::pvh_relocation(&mut Cursor::new(&make_x86_64_elf_bin())).unwrap(),
+            None
+        );
+        // Not an ELF image.
+        let mut bad_image = make_pvh_reloc();
+        bad_image[0x1] = 0x33;
+        assert_eq!(
+            Some(KernelLoaderError::Elf(Error::InvalidElfMagicNumber)),
+            Elf::pvh_relocation(&mut Cursor::new(&bad_image)).err()
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn test_pvh_relocation_valid_offsets_empty() {
+        // The image does not fit below the maximum address.
+        let reloc = PvhRelocation {
+            align: 0x1000,
+            min_addr: 0,
+            max_addr: 0xfff,
+            image_start: 0,
+            image_end: 0x2000,
+        };
+        assert_eq!(reloc.valid_offsets().next(), None);
+        assert!(!reloc.is_valid_offset(0));
+
+        // The minimum address is past the maximum address.
+        let reloc = PvhRelocation {
+            align: 0x1000,
+            min_addr: 0x10_0000,
+            max_addr: 0xf_ffff,
+            image_start: 0,
+            image_end: 0x1000,
+        };
+        assert_eq!(reloc.valid_offsets().next(), None);
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn test_load_pvh_relocated() {
+        let gm = create_guest_mem();
+        let image = make_pvh_reloc();
+
+        // Without an offset, the image is loaded at its link address.
+        let loader_result = Elf::load(&gm, None, &mut Cursor::new(&image), None).unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryPresent(GuestAddress(0x20_0000))
+        );
+
+        // A valid offset moves the PVH entry point with the image.
+        let loader_result = Elf::load(
+            &gm,
+            Some(GuestAddress(0x40_0000)),
+            &mut Cursor::new(&image),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryPresent(GuestAddress(0x60_0000))
+        );
+        assert_eq!(loader_result.kernel_load, GuestAddress(0x60_0000));
+        assert_eq!(loader_result.kernel_end, 0x60_0100);
+        assert_eq!(gm.read_obj::<u8>(GuestAddress(0x60_0000)).unwrap(), 0xf4);
+
+        // A misaligned offset is not valid, so PVH is ignored.
+        let loader_result = Elf::load(
+            &gm,
+            Some(GuestAddress(0x10_0000)),
+            &mut Cursor::new(&image),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryIgnored
+        );
+
+        // An offset that moves the image past its maximum address is not valid either.
+        let gm = GuestMemoryMmap::from_ranges(&[(GuestAddress(0x0), 0x200_0000)]).unwrap();
+        let loader_result = Elf::load(
+            &gm,
+            Some(GuestAddress(0xe0_0000)),
+            &mut Cursor::new(&image),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryIgnored
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn test_load_pvh_bad_reloc_note() {
+        let gm = create_guest_mem();
+        let image = make_pvh_reloc_bad_align();
+
+        // The relocation note is only needed when an offset is requested.
+        let loader_result = Elf::load(&gm, None, &mut Cursor::new(&image), None).unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryPresent(GuestAddress(0x20_0000))
+        );
+
+        // With an offset, an invalid relocation note means that PVH is ignored, as for kernels
+        // without the note.
+        let loader_result = Elf::load(
+            &gm,
+            Some(GuestAddress(0x20_0000)),
+            &mut Cursor::new(&image),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryIgnored
+        );
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn test_pvh_relocation_without_entry() {
+        // Change the type of the XEN_ELFNOTE_PHYS32_ENTRY note, which comes first in the note
+        // segment at 0x1100, so that only XEN_ELFNOTE_PHYS32_RELOC is left.
+        let mut image = make_pvh_reloc();
+        assert_eq!(image[0x1108], 0x12);
+        image[0x1108] = 0x01;
+        assert_eq!(Elf::pvh_relocation(&mut Cursor::new(&image)).unwrap(), None);
+
+        let gm = create_guest_mem();
+        let loader_result = Elf::load(
+            &gm,
+            Some(GuestAddress(0x20_0000)),
+            &mut Cursor::new(&image),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            loader_result.pvh_boot_cap,
+            PvhBootCapability::PvhEntryIgnored
         );
     }
 }
