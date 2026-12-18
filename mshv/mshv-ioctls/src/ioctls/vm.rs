@@ -896,6 +896,8 @@ pub fn new_vmfd(vm: File) -> VmFd {
 }
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::undocumented_unsafe_blocks)]
+
     use libc::c_void;
 
     // Note this useful idiom: importing names from outer (for mod tests) scope.

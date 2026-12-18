@@ -9,6 +9,7 @@
     clippy::useless_transmute,
     clippy::unnecessary_cast,
     clippy::non_canonical_clone_impl,
+    clippy::undocumented_unsafe_blocks,
     non_camel_case_types,
     non_snake_case,
     non_upper_case_globals,
@@ -19,6 +20,7 @@ pub mod bindings;
 pub use bindings::*;
 pub mod regs;
 pub use regs::*;
+#[allow(clippy::undocumented_unsafe_blocks)]
 pub mod snp;
 pub use snp::*;
 
