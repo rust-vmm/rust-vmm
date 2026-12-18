@@ -523,6 +523,7 @@ pub struct LapicState {
 
 impl Default for LapicState {
     fn default() -> Self {
+        // SAFETY: Every bit pattern is valid for this byte buffer.
         unsafe { ::std::mem::zeroed() }
     }
 }
@@ -536,6 +537,7 @@ pub struct XSave {
 
 impl Default for XSave {
     fn default() -> Self {
+        // SAFETY: Every bit pattern is valid for this byte buffer.
         unsafe { ::std::mem::zeroed() }
     }
 }
@@ -758,6 +760,7 @@ pub struct AllVpStateComponents {
 
 impl Default for AllVpStateComponents {
     fn default() -> Self {
+        // SAFETY: Every bit pattern is valid for this byte buffer.
         unsafe { ::std::mem::zeroed() }
     }
 }

@@ -130,6 +130,7 @@ impl VcpuFd {
             Some(page) => page.0,
             None => return false,
         };
+        // SAFETY: The register page is mapped by `create_vcpu` and remains owned by `self`.
         unsafe { (*vp_reg_page).isvalid != 0 }
     }
 
@@ -701,6 +702,7 @@ impl VcpuFd {
     #[cfg(not(target_arch = "aarch64"))]
     fn set_special_regs_vp_page(&self, sregs: &SpecialRegisters) -> Result<()> {
         let vp_reg_page = self.get_vp_reg_page().unwrap().0;
+        // SAFETY: The register page is a writable mapping owned by this vCPU.
         unsafe {
             (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.cs = sregs.cs.into();
             (*vp_reg_page).__bindgen_anon_3.__bindgen_anon_1.ds = sregs.ds.into();
@@ -982,24 +984,30 @@ impl VcpuFd {
             .collect();
         self.get_reg(&mut reg_assocs)?;
 
-        // SAFETY: access union fields
-        let fp_control_status: hv_x64_fp_control_status_register__bindgen_ty_1 =
-            unsafe { reg_assocs[24].value.fp_control_status.__bindgen_anon_1 };
-        let xmm_control_status: hv_x64_xmm_control_status_register__bindgen_ty_1 =
-            unsafe { reg_assocs[25].value.xmm_control_status.__bindgen_anon_1 };
-        let mut ret_regs = unsafe {
-            FloatingPointUnit {
-                fpr: [[0x0; 16usize]; 8usize],
-                fcw: fp_control_status.fp_control,
-                fsw: fp_control_status.fp_status,
-                ftwx: fp_control_status.fp_tag,
-                pad1: 0x0,
-                last_opcode: fp_control_status.last_fp_op,
-                last_ip: fp_control_status.__bindgen_anon_1.last_fp_rip,
-                last_dp: xmm_control_status.__bindgen_anon_1.last_fp_rdp,
-                xmm: [[0; 16usize]; 16usize],
-                mxcsr: xmm_control_status.xmm_status_control,
-                pad2: 0x0,
+        let fp_control_status: hv_x64_fp_control_status_register__bindgen_ty_1 = {
+            // SAFETY: The association was requested for the FP control/status register.
+            unsafe { reg_assocs[24].value.fp_control_status.__bindgen_anon_1 }
+        };
+        let xmm_control_status: hv_x64_xmm_control_status_register__bindgen_ty_1 = {
+            // SAFETY: The association was requested for the XMM control/status register.
+            unsafe { reg_assocs[25].value.xmm_control_status.__bindgen_anon_1 }
+        };
+        let mut ret_regs = {
+            // SAFETY: The values read from the matching register unions form a valid FPU state.
+            unsafe {
+                FloatingPointUnit {
+                    fpr: [[0x0; 16usize]; 8usize],
+                    fcw: fp_control_status.fp_control,
+                    fsw: fp_control_status.fp_status,
+                    ftwx: fp_control_status.fp_tag,
+                    pad1: 0x0,
+                    last_opcode: fp_control_status.last_fp_op,
+                    last_ip: fp_control_status.__bindgen_anon_1.last_fp_rip,
+                    last_dp: xmm_control_status.__bindgen_anon_1.last_fp_rdp,
+                    xmm: [[0; 16usize]; 16usize],
+                    mxcsr: xmm_control_status.xmm_status_control,
+                    pad2: 0x0,
+                }
             }
         };
 
@@ -1044,14 +1052,17 @@ impl VcpuFd {
 
         self.get_reg(&mut reg_assocs)?;
 
-        let ret_regs = unsafe {
-            DebugRegisters {
-                dr0: reg_assocs[0].value.reg64,
-                dr1: reg_assocs[1].value.reg64,
-                dr2: reg_assocs[2].value.reg64,
-                dr3: reg_assocs[3].value.reg64,
-                dr6: reg_assocs[4].value.reg64,
-                dr7: reg_assocs[5].value.reg64,
+        let ret_regs = {
+            // SAFETY: `get_reg` populated these associations for the matching debug registers.
+            unsafe {
+                DebugRegisters {
+                    dr0: reg_assocs[0].value.reg64,
+                    dr1: reg_assocs[1].value.reg64,
+                    dr2: reg_assocs[2].value.reg64,
+                    dr3: reg_assocs[3].value.reg64,
+                    dr6: reg_assocs[4].value.reg64,
+                    dr7: reg_assocs[5].value.reg64,
+                }
             }
         };
 
@@ -1599,6 +1610,7 @@ impl VcpuFd {
                 xss,
             }]
         );
+        // SAFETY: `input` is initialized and these setters update its flags union fields.
         unsafe {
             input
                 .as_mut_struct_ref()
@@ -1801,7 +1813,7 @@ impl Drop for VcpuFd {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::undocumented_unsafe_blocks)]
 #[cfg(test)]
 mod tests {
     // Note this useful idiom: importing names from outer (for mod tests) scope.
