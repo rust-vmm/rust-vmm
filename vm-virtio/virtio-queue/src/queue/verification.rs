@@ -499,7 +499,7 @@ impl kani::Arbitrary for ProofContext {
         queue.set_next_avail(kani::any());
         queue.set_next_used(kani::any());
         queue.set_event_idx(kani::any());
-        queue.num_added = Wrapping(kani::any());
+        queue.num_added = kani::any();
 
         kani::assume(queue.is_valid(&mem));
 
@@ -528,7 +528,7 @@ fn verify_device_notification_suppression() {
         memory: mem,
     } = kani::any();
 
-    let num_added_old = queue.num_added.0;
+    let num_added_old = queue.num_added;
     let needs_notification = queue.needs_notification(&mem);
 
     // event_idx_enabled equivalent to VIRTIO_F_EVENT_IDX negotiated
@@ -542,13 +542,14 @@ fn verify_device_notification_suppression() {
         assert!(needs_notification.unwrap());
     } else {
         // next_used - 1 is where the previous descriptor was placed
-        if Wrapping(queue.used_event(&mem, Ordering::Relaxed).unwrap())
-            == std::num::Wrapping(queue.next_used - Wrapping(1))
-            && num_added_old > 0
+        if num_added_old > u32::from(u16::MAX)
+            || (Wrapping(queue.used_event(&mem, Ordering::Relaxed).unwrap())
+                == std::num::Wrapping(queue.next_used - Wrapping(1))
+                && num_added_old > 0)
         {
             // If the idx field in the used ring (which determined where that descriptor index
-            // was placed) was equal to used_event, the device MUST send a
-            // notification.
+            // was placed) was equal to used_event, or at least 2^16 entries were added since
+            // the last check, the device MUST send a notification.
             assert!(needs_notification.unwrap());
 
             kani::cover!();
@@ -601,7 +602,7 @@ fn verify_add_used() {
     {
         assert_eq!(queue.next_used, used_idx + Wrapping(1));
         assert_eq!(queue.next_used.0, get_used_idx(&queue, &memory).unwrap());
-        assert_eq!(old_num_added + Wrapping(1), queue.num_added);
+        assert_eq!(old_num_added.saturating_add(1), queue.num_added);
         kani::cover!();
     } else {
         // On failure, we expect the next_used to remain unchanged
