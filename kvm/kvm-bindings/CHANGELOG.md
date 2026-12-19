@@ -26,6 +26,9 @@
   gained `zicbop_block_size`, growing from 56 to 64 bytes.
 - [[#215]](https://github.com/rust-vmm/rust-vmm/pull/215) Changed RISC-V
   `KVM_DIRTY_LOG_PAGE_OFFSET` from 0 to 64.
+- [[#249]](https://github.com/rust-vmm/rust-vmm/pull/249) Raised the
+  riscv64 `RegList` capacity ceiling (`RISCV64_REGS_MAX`) from 200 to
+  512 for guests with Vector, AIA, and SBI extensions.
 - [[#215]](https://github.com/rust-vmm/rust-vmm/pull/215) Increased the
   `KVM_DEV_TYPE_MAX`, `KVM_SEV_NR_MAX`, `KVM_RISCV_ISA_EXT_MAX`, and
   `KVM_RISCV_SBI_EXT_MAX` enum bounds.

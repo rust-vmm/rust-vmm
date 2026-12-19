@@ -2976,8 +2976,9 @@ mod tests {
             RegList::new(unsafe { reg_list.as_mut_fam_struct() }.n as usize).unwrap();
         vcpu.get_reg_list(&mut reg_list).unwrap();
 
-        // Test get a register list contains 200 registers explicitly
-        let mut reg_list = RegList::new(200).unwrap();
+        // Test getting a register list with an explicitly sized buffer that
+        // accommodates guests with Vector, AIA, and SBI extensions.
+        let mut reg_list = RegList::new(512).unwrap();
         vcpu.get_reg_list(&mut reg_list).unwrap();
     }
 
