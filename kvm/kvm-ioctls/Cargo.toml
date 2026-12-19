@@ -10,6 +10,18 @@ license = "Apache-2.0 OR MIT"
 edition = "2024"
 rust-version = "1.85"
 
+[package.metadata.docs.rs]
+# Build the documentation for every supported architecture, not only the
+# docs.rs default (x86_64), so that architecture-specific items (for
+# example the aarch64-only `VcpuFd::vcpu_init`) are rendered as well.
+# The first target is the default one shown on docs.rs.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "riscv64gc-unknown-linux-gnu",
+]
+rustdoc-args = ["--cfg", "docsrs"]
+
 [dependencies]
 libc = "0.2.39"
 kvm-bindings = { path = "../kvm-bindings", version = "0.14.2", features = ["fam-wrappers"] }
