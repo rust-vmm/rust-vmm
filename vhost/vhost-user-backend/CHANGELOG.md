@@ -3,9 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- [[#246]](https://github.com/rust-vmm/rust-vmm/pull/246) Export `VringEpollError`.
+
 ### Changed
+- [[#246]](https://github.com/rust-vmm/rust-vmm/pull/246) Add the `Error::VringWorker` variant.
+
 ### Deprecated
 ### Fixed
+- [[#246]](https://github.com/rust-vmm/rust-vmm/pull/246) Close the connection and return
+  `Error::VringWorker` from `VhostUserDaemon::wait()` and `serve()` when a vring worker thread
+  stops on an error, instead of leaving its queues unserved without any report.
 
 ## v0.24.1
 
