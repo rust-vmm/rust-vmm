@@ -1,15 +1,10 @@
-name: Publish crate to crates.io
+
+name: Publish rust-vmm crates to crates.io
 
 on:
   push:
     tags:
-      - 'virtio-bindings-v*'
-      - 'virtio-blk-v*'
-      - 'virtio-console-v*'
-      - 'virtio-device-v*'
-      - 'virtio-queue-v*'
-      - 'virtio-queue-ser-v*'
-      - 'virtio-vsock-v*'
+      - '*-v*'
 
 jobs:
   publish:
@@ -24,11 +19,19 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
 
-      - name: Extract crate name
+      - name: Extract and validate crate name
         id: crate
+        shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
-          CRATE="${TAG%-v*}"
+
+          if [[ ! "$TAG" =~ ^([a-zA-Z0-9_-]+)-v([0-9].*)$ ]]; then
+            echo "Invalid crate tag format: $TAG"
+            exit 1
+          fi
+
+          CRATE="${BASH_REMATCH[1]}"
+
           echo "name=$CRATE" >> "$GITHUB_OUTPUT"
 
       - name: Publish crate
