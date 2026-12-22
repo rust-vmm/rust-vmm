@@ -195,11 +195,12 @@ processing new available ring entries:
 The above steps should be done in a loop to also handle the less likely case
 where the driver added new entries just before we re-enabled notifications.
 
-On the driver side, the `Queue` provides the `needs_notification` method which
-should be used each time the device adds a new entry to the used ring.
-Depending on the `used_event` value and on the last used value
-(`signalled_used`), `needs_notification` returns true to let the device know it
-should send a notification to the guest.
+The `Queue` provides the `needs_notification` method which should be used each
+time the device adds a new entry to the used ring. Without VIRTIO_F_EVENT_IDX,
+it returns false when VIRTQ_AVAIL_F_NO_INTERRUPT is set in the available ring
+flags and true otherwise. With VIRTIO_F_EVENT_IDX, it ignores that flag and
+uses `used_event` and the entries added since the previous check to determine
+whether to notify the guest.
 
 ## Assumptions
 

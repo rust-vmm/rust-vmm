@@ -6,6 +6,8 @@
 
 ## Fixed
 
+- Suppress used buffer notifications when `VRING_AVAIL_F_NO_INTERRUPT` is
+  set and `VIRTIO_F_EVENT_IDX` is not negotiated.
 - [[#149](https://github.com/rust-vmm/rust-vmm/pull/149/)]: Account for the ring
   element size when computing `SplitQueueRing` addresses. `MockSplitQueue` no
   longer places the used ring inside the available ring, and the used ring's
