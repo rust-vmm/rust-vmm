@@ -138,6 +138,15 @@ impl AtomicBitmap {
             .collect()
     }
 
+    /// Atomically get and reset the dirty page bitmap into `bitmap`, replacing its contents.
+    ///
+    /// If `bitmap` has enough capacity, its allocation is reused. Otherwise it is reallocated,
+    /// for example on the first call with an empty `Vec` or after `enlarge` grows the bitmap.
+    pub fn get_and_reset_into(&self, bitmap: &mut Vec<u64>) {
+        bitmap.clear();
+        bitmap.extend(self.map.iter().map(|u| u.fetch_and(0, Ordering::SeqCst)));
+    }
+
     /// Reset all bitmap bits to 0.
     pub fn reset(&self) {
         for it in self.map.iter() {
@@ -256,6 +265,30 @@ mod tests {
 
         assert_eq!(v.len(), 1);
         assert_eq!(v[0], 0b110);
+    }
+
+    #[test]
+    fn test_bitmap_get_and_reset_into() {
+        let b = AtomicBitmap::new(256 * DEFAULT_PAGE_SIZE.get(), DEFAULT_PAGE_SIZE);
+        let mut bitmap = vec![u64::MAX; 8];
+
+        b.set_bit(1);
+        b.set_bit(200);
+        b.get_and_reset_into(&mut bitmap);
+        assert_eq!(bitmap, vec![0b10, 0, 0, 1 << 8]);
+        assert!(!b.is_bit_set(1));
+        assert!(!b.is_bit_set(200));
+
+        let ptr = bitmap.as_ptr();
+        b.set_bit(64);
+        b.get_and_reset_into(&mut bitmap);
+        assert_eq!(bitmap, vec![0, 1, 0, 0]);
+        assert_eq!(bitmap.as_ptr(), ptr);
+
+        let mut short = vec![u64::MAX];
+        b.set_bit(255);
+        b.get_and_reset_into(&mut short);
+        assert_eq!(short, vec![0, 0, 0, 1 << 63]);
     }
 
     #[test]
