@@ -9,19 +9,15 @@
 //! This module provides the following abstraction for parsing a virtio block device request:
 //!
 //! - [`Request`](struct.Request.html) which handles the parsing of the block device request via
-//! [`Request::parse`](struct.Request.html#method.parse) method. For now this method assumes that
-//! the request descriptor chain contains:
-//!     - one device-readable descriptor for the request header.
-//!     - zero, one or more device-readable/writable descriptor(s) for the request data buffers.
-//!     - one device-writable descriptor for the request status.
-//! For the usual drivers, this assumption stands, but in the future we might make the `parse`
-//! implementation more generic by removing any constraint regarding the number of descriptors
-//! that each request element can occupy. Basically, the only hard requirement regarding the
-//! request descriptors is: The driver MUST place any device-writable descriptor elements after any
-//! device-readable descriptor elements (see
-//! [this](https://docs.oasis-open.org/virtio/virtio/v1.1/csprd01/virtio-v1.1-csprd01.html#x1-280004)).
-//! However, we expect the `Request` interface won't change even if we switch to the general
-//! approach.
+//! [`Request::parse`](struct.Request.html#method.parse) method. The method makes no assumption
+//! about how the driver splits a request into descriptors (VIRTIO 1.3, 2.7.4.1). It takes the
+//! descriptor chain as two sequences of bytes:
+//!     - the device-readable bytes: the request header, then the data to write.
+//!     - the device-writable bytes: the buffer for the data to read, then the request status, which
+//!       is the last byte.
+//! Any element can span several descriptors, and a descriptor can hold several elements. The only
+//! requirement is: The driver MUST place any device-writable descriptor elements after any
+//! device-readable descriptor elements (VIRTIO 1.3, 2.7.4.2).
 
 use std::fmt::{self, Display};
 use std::mem::size_of;
@@ -37,7 +33,9 @@ use virtio_queue::{
     desc::{split::Descriptor as SplitDescriptor, RawDescriptor},
     DescriptorChain,
 };
-use vm_memory::{ByteValued, Bytes, GuestAddress, GuestMemory, GuestMemoryError, Permissions};
+use vm_memory::{
+    Address, ByteValued, Bytes, GuestAddress, GuestMemory, GuestMemoryError, Permissions,
+};
 
 /// Block request parsing errors.
 #[derive(Debug)]
@@ -121,8 +119,8 @@ struct RequestHeader {
 pub struct Request {
     /// The type of the request.
     request_type: RequestType,
-    /// Stores the (address, data length) pairs where the data descriptors
-    /// point to.
+    /// Stores the (address, data length) pairs of the request data: what the
+    /// descriptors hold besides the header and the status.
     data: Vec<(GuestAddress, u32)>,
     /// The offset (multiplied by 512) where the read or write is to occur.
     sector: u64,
@@ -161,8 +159,8 @@ impl Request {
         self.data.iter().map(|x| x.1 as u64).sum()
     }
 
-    // Checks that a descriptor meets the minimal requirements for a valid status descriptor.
-    fn check_status_desc<M>(mem: &M, desc: RawDescriptor) -> Result<()>
+    // Returns the address of the status, the last byte of the last descriptor of the chain.
+    fn status_addr_in<M>(mem: &M, desc: RawDescriptor) -> Result<GuestAddress>
     where
         M: GuestMemory + ?Sized,
     {
@@ -171,44 +169,29 @@ impl Request {
         if !desc.is_write_only() {
             return Err(Error::UnexpectedReadOnlyDescriptor);
         }
-        // It makes sense to check the data length from descriptor, since we're going to
-        // keep from now on only the address of the status buffer in the `Request` object
-        // so we won't be able to validate this at some other point.
-        if desc.len() < 1 {
-            return Err(Error::DescriptorLengthTooSmall);
-        }
+        let offset = desc
+            .len()
+            .checked_sub(1)
+            .ok_or(Error::DescriptorLengthTooSmall)?;
+        let addr = checked_add(desc.addr(), offset)?;
 
         // Check that the address of the status is valid in guest memory.
         // We will write an u8 status here after executing the request.
-        if !mem.check_range(desc.addr(), size_of::<u8>(), Permissions::Write) {
+        if !mem.check_range(addr, size_of::<u8>(), Permissions::Write) {
             return Err(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
-                desc.addr(),
+                addr,
             )));
         }
 
-        Ok(())
-    }
-
-    // Checks that a descriptor meets the minimal requirements for a valid data descriptor.
-    fn check_data_desc(desc: RawDescriptor, request_type: RequestType) -> Result<()> {
-        let desc = SplitDescriptor::from(desc);
-        // We do this check only for the device-readable buffers, as opposed to
-        // also check that the device doesn't want to read a device-writable buffer
-        // because this one is not a MUST (the device MAY do that for debugging or
-        // diagnostic purposes).
-        if !desc.is_write_only() && request_type == RequestType::In {
-            return Err(Error::UnexpectedReadOnlyDescriptor);
-        }
-        Ok(())
+        Ok(addr)
     }
 
     /// Parses a `desc_chain` and returns the associated `Request`.
     ///
-    /// The checks we're doing here are mostly the `MUST`s from the virtio specification.
-    /// We are also partially validating `The driver MUST place any device-writable descriptor
-    /// elements after any device-readable descriptor elements` rule by checking that the
-    /// expected header descriptor (the chain head) is device-readable and the expected status
-    /// descriptor (the chain tail) is device-writable.
+    /// The checks we're doing here are mostly the `MUST`s from the virtio specification, among
+    /// them `The driver MUST place any device-writable descriptor elements after any
+    /// device-readable descriptor elements`. The way in which the request is split into
+    /// descriptors does not matter.
     ///
     /// # Arguments
     ///
@@ -218,43 +201,99 @@ impl Request {
         M: Deref,
         M::Target: GuestMemory,
     {
-        let chain_head = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
-        // The head contains the request type which MUST be readable.
-        if chain_head.is_write_only() {
-            return Err(Error::UnexpectedWriteOnlyDescriptor);
-        }
+        let mut desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
 
-        let request_header = desc_chain
-            .memory()
-            .read_obj::<RequestHeader>(chain_head.addr())
-            .map_err(Error::GuestMemory)?;
+        // The header is the first device-readable bytes.
+        let mut request_header = RequestHeader::default();
+        let mut header_left = request_header.as_mut_slice();
+        let header_end = loop {
+            // The header contains the request type which MUST be readable.
+            if desc.is_write_only() {
+                return Err(Error::UnexpectedWriteOnlyDescriptor);
+            }
+            // The header is 16 bytes long, so the conversions are lossless.
+            let len = header_left.len().min(desc.len() as usize);
+            let (part, left) = header_left.split_at_mut(len);
+            desc_chain
+                .memory()
+                .read_slice(part, desc.addr())
+                .map_err(Error::GuestMemory)?;
+            if left.is_empty() {
+                break len as u32;
+            }
+            header_left = left;
+            desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+        };
 
         if request_header.request_type == VIRTIO_BLK_T_FLUSH && request_header.sector != 0 {
             return Err(Error::InvalidFlushSector);
         }
 
-        let mut request = Request {
-            request_type: RequestType::from(request_header.request_type),
-            data: Vec::new(),
-            sector: request_header.sector,
-            status_addr: GuestAddress(0),
-        };
+        let request_type = RequestType::from(request_header.request_type);
 
-        let mut desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
-
-        while desc.has_next() {
-            Request::check_data_desc(RawDescriptor::from(desc), request.request_type)?;
-
-            request.data.push((desc.addr(), desc.len()));
-            desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+        // The rest is the data, except for the last byte.
+        let mut data = Vec::new();
+        // A request whose data the device writes has no device-readable data. What follows the
+        // header in its descriptor is ignored then.
+        let device_writes_data = matches!(request_type, RequestType::In | RequestType::GetDeviceID);
+        if desc.len() > header_end && !device_writes_data {
+            data.push((
+                checked_add(desc.addr(), header_end)?,
+                desc.len() - header_end,
+            ));
         }
-        let status_desc = desc;
 
-        Request::check_status_desc(desc_chain.memory(), RawDescriptor::from(status_desc))?;
+        if !desc.has_next() {
+            return Err(Error::DescriptorChainTooShort);
+        }
+        let mut writable = false;
+        let mut readable_data = false;
+        while desc.has_next() {
+            desc = desc_chain.next().ok_or(Error::DescriptorChainTooShort)?;
+            if desc.is_write_only() {
+                writable = true;
+            } else if writable {
+                return Err(Error::UnexpectedReadOnlyDescriptor);
+            } else if desc.len() > 0 {
+                readable_data = true;
+            }
+            if desc.len() > 0 {
+                data.push((desc.addr(), desc.len()));
+            }
+        }
 
-        request.status_addr = status_desc.addr();
-        Ok(request)
+        let status_addr = Request::status_addr_in(desc_chain.memory(), RawDescriptor::from(desc))?;
+        // The last descriptor is not empty, so it is the last one in `data`.
+        match data.last_mut() {
+            Some((_, len)) if *len > 1 => *len -= 1,
+            _ => {
+                data.pop();
+            }
+        }
+
+        // We do this check only for the device-readable buffers, as opposed to
+        // also check that the device doesn't want to read a device-writable buffer
+        // because this one is not a MUST (the device MAY do that for debugging or
+        // diagnostic purposes).
+        if readable_data && request_type == RequestType::In {
+            return Err(Error::UnexpectedReadOnlyDescriptor);
+        }
+
+        Ok(Request {
+            request_type,
+            data,
+            sector: request_header.sector,
+            status_addr,
+        })
     }
+}
+
+// Adds an offset inside of a descriptor to the address of the descriptor.
+fn checked_add(addr: GuestAddress, offset: u32) -> Result<GuestAddress> {
+    addr.checked_add(u64::from(offset))
+        .ok_or(Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(
+            addr,
+        )))
 }
 
 #[cfg(test)]
@@ -437,7 +476,7 @@ mod tests {
             )),
             RawDescriptor::from(SplitDescriptor::new(
                 0x1100_0000,
-                0x100,
+                0x1,
                 VRING_DESC_F_WRITE as u16,
                 0,
             )),
@@ -462,7 +501,7 @@ mod tests {
 
         // Valid descriptor chain for OUT.
         let v = [
-            RawDescriptor::from(SplitDescriptor::new(0x10_0000, 0x100, 0, 0)),
+            RawDescriptor::from(SplitDescriptor::new(0x10_0000, 0x10, 0, 0)),
             RawDescriptor::from(SplitDescriptor::new(
                 0x20_0000,
                 0x100,
@@ -477,7 +516,7 @@ mod tests {
             )),
             RawDescriptor::from(SplitDescriptor::new(
                 0x40_0000,
-                0x100,
+                0x1,
                 VRING_DESC_F_WRITE as u16,
                 0,
             )),
@@ -540,5 +579,209 @@ mod tests {
 
         let mut chain = queue.build_desc_chain(&v[..2]).unwrap();
         assert!(Request::parse(&mut chain).is_ok());
+    }
+
+    const R: u16 = 0;
+    const W: u16 = VRING_DESC_F_WRITE as u16;
+
+    // Parses a chain of `(address, length, flags)` descriptors whose device-readable bytes start
+    // with a header for `request_type` and sector 2.
+    fn parse_layout(request_type: u32, layout: &[(u64, u32, u16)]) -> Result<Request> {
+        let mem: GuestMemoryMmap =
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000_0000)]).unwrap();
+        let header = RequestHeader {
+            request_type,
+            _reserved: 0,
+            sector: 2,
+        };
+        let mut left = header.as_slice();
+        for &(addr, len, _) in layout.iter().filter(|desc| desc.2 == R) {
+            let (part, rest) = left.split_at(left.len().min(len as usize));
+            mem.write_slice(part, GuestAddress(addr)).unwrap();
+            left = rest;
+        }
+
+        let descs: Vec<RawDescriptor> = layout
+            .iter()
+            .map(|&(addr, len, flags)| {
+                RawDescriptor::from(SplitDescriptor::new(addr, len, flags, 0))
+            })
+            .collect();
+        let queue = MockSplitQueue::new(&mem, 32);
+        Request::parse(&mut queue.build_desc_chain(&descs).unwrap())
+    }
+
+    fn request(request_type: RequestType, data: &[(u64, u32)], status_addr: u64) -> Request {
+        let data = data.iter().map(|&(a, len)| (GuestAddress(a), len));
+        Request::new(request_type, data.collect(), 2, GuestAddress(status_addr))
+    }
+
+    #[test]
+    fn test_parse_read_layouts() {
+        let parse = |layout: &[_]| parse_layout(VIRTIO_BLK_T_IN, layout).unwrap();
+        let (hdr, buf) = (0x10_0000, 0x20_0000);
+
+        // One descriptor for each element.
+        assert_eq!(
+            parse(&[(hdr, 16, R), (buf, 512, W), (0x30_0000, 1, W)]),
+            request(RequestType::In, &[(buf, 512)], 0x30_0000)
+        );
+        // The data and the status in one descriptor.
+        assert_eq!(
+            parse(&[(hdr, 16, R), (buf, 513, W)]),
+            request(RequestType::In, &[(buf, 512)], buf + 512)
+        );
+        // The end of the data and the status in one descriptor.
+        assert_eq!(
+            parse(&[(hdr, 16, R), (buf, 100, W), (0x30_0000, 413, W)]),
+            request(
+                RequestType::In,
+                &[(buf, 100), (0x30_0000, 412)],
+                0x30_0000 + 412
+            )
+        );
+        // The header in several descriptors, one of them empty.
+        assert_eq!(
+            parse(&[
+                (hdr, 3, R),
+                (0x11_0000, 0, R),
+                (0x12_0000, 13, R),
+                (buf, 513, W)
+            ]),
+            request(RequestType::In, &[(buf, 512)], buf + 512)
+        );
+        // A descriptor for each byte of the header.
+        let mut layout: Vec<_> = (0..16).map(|i| (hdr + 0x100 * i, 1, R)).collect();
+        layout.push((buf, 513, W));
+        assert_eq!(
+            parse(&layout),
+            request(RequestType::In, &[(buf, 512)], buf + 512)
+        );
+    }
+
+    #[test]
+    fn test_parse_long_header_descriptor() {
+        // The device writes the data, so the rest of the descriptor of the header is ignored.
+        for (t, request_type) in [
+            (VIRTIO_BLK_T_IN, RequestType::In),
+            (VIRTIO_BLK_T_GET_ID, RequestType::GetDeviceID),
+        ] {
+            assert_eq!(
+                parse_layout(t, &[(0x10_0000, 0x100, R), (0x20_0000, 21, W)]).unwrap(),
+                request(request_type, &[(0x20_0000, 20)], 0x20_0000 + 20)
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_write_layouts() {
+        let parse = |layout: &[_]| parse_layout(VIRTIO_BLK_T_OUT, layout).unwrap();
+        let (hdr, buf, status) = (0x10_0000, 0x20_0000, 0x30_0000);
+
+        // One descriptor for each element.
+        assert_eq!(
+            parse(&[(hdr, 16, R), (buf, 512, R), (status, 1, W)]),
+            request(RequestType::Out, &[(buf, 512)], status)
+        );
+        // The header and the data in one descriptor.
+        assert_eq!(
+            parse(&[(hdr, 16 + 512, R), (status, 1, W)]),
+            request(RequestType::Out, &[(hdr + 16, 512)], status)
+        );
+        // The end of the header and the start of the data in one descriptor.
+        assert_eq!(
+            parse(&[
+                (hdr, 10, R),
+                (0x11_0000, 106, R),
+                (buf, 412, R),
+                (status, 1, W)
+            ]),
+            request(
+                RequestType::Out,
+                &[(0x11_0000 + 6, 100), (buf, 412)],
+                status
+            )
+        );
+    }
+
+    #[test]
+    fn test_parse_flush_layouts() {
+        let mem: GuestMemoryMmap =
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x1000_0000)]).unwrap();
+        mem.write_obj::<u32>(VIRTIO_BLK_T_FLUSH, GuestAddress(0x10_0000))
+            .unwrap();
+        let descs =
+            [(0x10_0000, 8, R), (0x11_0000, 8, R), (0x30_0000, 1, W)].map(|(addr, len, flags)| {
+                RawDescriptor::from(SplitDescriptor::new(addr, len, flags, 0))
+            });
+        let queue = MockSplitQueue::new(&mem, 16);
+        let request = Request::parse(&mut queue.build_desc_chain(&descs).unwrap()).unwrap();
+        assert_eq!(request.request_type(), RequestType::Flush);
+        assert!(request.data().is_empty());
+        assert_eq!(request.status_addr(), GuestAddress(0x30_0000));
+    }
+
+    #[test]
+    fn test_parse_invalid_layouts() {
+        let (hdr, buf, status) = (0x10_0000, 0x20_0000, 0x30_0000);
+        let parse = |t, layout: &[_]| parse_layout(t, layout).unwrap_err();
+
+        // The chain ends inside of the header, or right after it.
+        assert_eq!(
+            parse(VIRTIO_BLK_T_IN, &[(hdr, 15, R)]),
+            Error::DescriptorChainTooShort
+        );
+        assert_eq!(
+            parse(VIRTIO_BLK_T_IN, &[(hdr, 16, R)]),
+            Error::DescriptorChainTooShort
+        );
+        // The device-readable bytes are shorter than the header.
+        assert_eq!(
+            parse(VIRTIO_BLK_T_IN, &[(hdr, 15, R), (buf, 513, W)]),
+            Error::UnexpectedWriteOnlyDescriptor
+        );
+        // No device-writable byte for the status.
+        assert_eq!(
+            parse(VIRTIO_BLK_T_OUT, &[(hdr, 16 + 512, R), (status, 0, W)]),
+            Error::DescriptorLengthTooSmall
+        );
+        assert_eq!(
+            parse(VIRTIO_BLK_T_OUT, &[(hdr, 16, R), (buf, 512, R)]),
+            Error::UnexpectedReadOnlyDescriptor
+        );
+        // A device-readable descriptor after a device-writable one.
+        assert_eq!(
+            parse(
+                VIRTIO_BLK_T_OUT,
+                &[
+                    (hdr, 16, R),
+                    (buf, 512, W),
+                    (0x21_0000, 512, R),
+                    (status, 1, W)
+                ]
+            ),
+            Error::UnexpectedReadOnlyDescriptor
+        );
+        // A descriptor with device-readable data in a read request.
+        assert_eq!(
+            parse(
+                VIRTIO_BLK_T_IN,
+                &[(hdr, 16, R), (buf, 512, R), (status, 1, W)]
+            ),
+            Error::UnexpectedReadOnlyDescriptor
+        );
+        // The descriptor ends beyond the guest memory, and beyond the address space.
+        assert_eq!(
+            parse(VIRTIO_BLK_T_IN, &[(hdr, 16, R), (0xfff_ff00, 513, W)]),
+            Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(GuestAddress(
+                0x1000_0100
+            )))
+        );
+        assert_eq!(
+            parse(VIRTIO_BLK_T_IN, &[(hdr, 16, R), (u64::MAX - 10, 513, W)]),
+            Error::GuestMemory(GuestMemoryError::InvalidGuestAddress(GuestAddress(
+                u64::MAX - 10
+            )))
+        );
     }
 }
