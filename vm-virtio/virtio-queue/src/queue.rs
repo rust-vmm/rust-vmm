@@ -92,8 +92,9 @@ pub struct Queue {
     event_idx_enabled: bool,
 
     /// The number of descriptor chains placed in the used ring via `add_used`
-    /// since the last time `needs_notification` was called on the associated queue.
-    num_added: Wrapping<u16>,
+    /// since the last time `needs_notification` was called on the associated queue,
+    /// saturating at `u32::MAX`.
+    num_added: u32,
 
     /// The queue size in elements the driver selected.
     size: u16,
@@ -293,7 +294,7 @@ impl QueueT for Queue {
             next_avail: Wrapping(0),
             next_used: Wrapping(0),
             event_idx_enabled: false,
-            num_added: Wrapping(0),
+            num_added: 0,
         })
     }
 
@@ -347,7 +348,7 @@ impl QueueT for Queue {
         self.used_ring = GuestAddress(DEFAULT_USED_RING_ADDR);
         self.next_avail = Wrapping(0);
         self.next_used = Wrapping(0);
-        self.num_added = Wrapping(0);
+        self.num_added = 0;
         self.event_idx_enabled = false;
     }
 
@@ -464,7 +465,7 @@ impl QueueT for Queue {
             .map_err(Error::GuestMemory)?;
 
         self.next_used += Wrapping(1);
-        self.num_added += Wrapping(1);
+        self.num_added = self.num_added.saturating_add(1);
 
         mem.store(
             u16::to_le(self.next_used.0),
@@ -515,17 +516,27 @@ impl QueueT for Queue {
 
         // The `old` variable below is used to determine the value of `next_used` from when
         // `needs_notification` was called last (each `needs_notification` call resets `num_added`
-        // to zero, while each `add_used` called increments it by one). Then, the logic below
+        // to zero, while each `add_used` call increments it by one). Then, the logic below
         // uses wrapped arithmetic to see whether `used_event` can be found between `old` and
-        // `next_used` in the circular sequence space of the used ring.
+        // `next_used` in the circular sequence space of the used ring. If `num_added` exceeds
+        // `u16::MAX` (2^16 - 1), at least a full 16-bit lap of used entries was added since the
+        // last check, so every possible 16-bit `used_event` value was crossed and a notification
+        // must be sent unconditionally.
         if self.event_idx_enabled {
             let used_event = self.used_event(mem, Ordering::Relaxed)?;
-            let old = used_idx - self.num_added;
-            self.num_added = Wrapping(0);
+            let num_added = self.num_added;
+            self.num_added = 0;
+
+            if num_added > u32::from(u16::MAX) {
+                return Ok(true);
+            }
+
+            let old = used_idx - Wrapping(num_added as u16);
 
             return Ok(used_idx - used_event - Wrapping(1) < used_idx - old);
         }
 
+        self.num_added = 0;
         Ok(true)
     }
 
@@ -895,7 +906,7 @@ mod tests {
         q.set_event_idx(true);
         q.set_next_avail(2);
         q.set_next_used(4);
-        q.num_added = Wrapping(15);
+        q.num_added = 15;
         assert_eq!(q.size, 8);
         // `create_queue` also marks the queue as ready.
         assert!(q.ready);
@@ -904,7 +915,7 @@ mod tests {
         assert_ne!(q.used_ring, GuestAddress(DEFAULT_USED_RING_ADDR));
         assert_ne!(q.next_avail, Wrapping(0));
         assert_ne!(q.next_used, Wrapping(0));
-        assert_ne!(q.num_added, Wrapping(0));
+        assert_ne!(q.num_added, 0);
         assert!(q.event_idx_enabled);
 
         q.reset();
@@ -915,7 +926,7 @@ mod tests {
         assert_eq!(q.used_ring, GuestAddress(DEFAULT_USED_RING_ADDR));
         assert_eq!(q.next_avail, Wrapping(0));
         assert_eq!(q.next_used, Wrapping(0));
-        assert_eq!(q.num_added, Wrapping(0));
+        assert_eq!(q.num_added, 0);
         assert!(!q.event_idx_enabled);
     }
 
@@ -949,7 +960,7 @@ mod tests {
             // `num_added` needs to be at least `1` to represent the fact that new descriptor
             // chains have be added to the used ring since the last time `needs_notification`
             // returned.
-            q.num_added = Wrapping(1);
+            q.num_added = 1;
             let expected = i == 5 || i == (5 + wrap);
             assert_eq!((q.needs_notification(mem).unwrap(), i), (expected, i));
         }
@@ -971,15 +982,15 @@ mod tests {
         )
         .unwrap();
 
-        q.num_added = Wrapping(1);
+        q.num_added = 1;
         assert!(!q.needs_notification(mem).unwrap());
 
         q.next_used = Wrapping(15);
-        q.num_added = Wrapping(1);
+        q.num_added = 1;
         assert!(!q.needs_notification(mem).unwrap());
 
         q.next_used = Wrapping(16);
-        q.num_added = Wrapping(1);
+        q.num_added = 1;
         assert!(q.needs_notification(mem).unwrap());
 
         // Calling `needs_notification` again immediately returns `false`.
@@ -991,12 +1002,101 @@ mod tests {
         )
         .unwrap();
         q.next_used = Wrapping(u16::MAX - 2);
-        q.num_added = Wrapping(1);
+        q.num_added = 1;
         // Returns `true` because, when looking at circular sequence of indices of the used ring,
         // the value we wrote in the `used_event` appears between the "old" value of `next_used`
         // (i.e. `next_used` - `num_added`) and the current `next_used`, thus suggesting that we
         // need to notify the driver.
         assert!(q.needs_notification(mem).unwrap());
+    }
+
+    #[test]
+    fn test_needs_notification_num_added_wrap() {
+        let mem = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let qsize = 16;
+        let vq = MockSplitQueue::new(mem, qsize);
+        let used_event_addr = vq.avail_addr().unchecked_add(4 + qsize as u64 * 2);
+
+        // 65,535 additions (`u16::MAX`): slot `65535` is not yet written, while slot `0` was.
+        let mut q: Queue = vq.create_queue().unwrap();
+        q.set_event_idx(true);
+        mem.write_obj::<u16>(u16::to_le(u16::MAX), used_event_addr)
+            .unwrap();
+        for _ in 0..u32::from(u16::MAX) {
+            q.add_used(mem, 0, 64).unwrap();
+        }
+        assert!(!q.needs_notification(mem).unwrap());
+
+        let mut q: Queue = vq.create_queue().unwrap();
+        q.set_event_idx(true);
+        mem.write_obj::<u16>(u16::to_le(0), used_event_addr)
+            .unwrap();
+        for _ in 0..u32::from(u16::MAX) {
+            q.add_used(mem, 0, 64).unwrap();
+        }
+        assert!(q.needs_notification(mem).unwrap());
+
+        // Full 16-bit lap (65,536 additions): every 16-bit `used_event` was crossed, so
+        // `needs_notification` must notify once and then reset `num_added`.
+        let mut q: Queue = vq.create_queue().unwrap();
+        q.set_event_idx(true);
+        mem.write_obj::<u16>(u16::to_le(u16::MAX), used_event_addr)
+            .unwrap();
+        for _ in 0..=u32::from(u16::MAX) {
+            q.add_used(mem, 0, 64).unwrap();
+        }
+        assert!(q.needs_notification(mem).unwrap());
+        assert!(!q.needs_notification(mem).unwrap());
+
+        // Multi-lap (65,537 additions): must still notify even when `used_event != next_used - 1`.
+        let mut q: Queue = vq.create_queue().unwrap();
+        q.set_event_idx(true);
+        mem.write_obj::<u16>(u16::to_le(42), used_event_addr)
+            .unwrap();
+        for _ in 0..(u32::from(u16::MAX) + 2) {
+            q.add_used(mem, 0, 64).unwrap();
+        }
+        assert!(q.needs_notification(mem).unwrap());
+        assert!(!q.needs_notification(mem).unwrap());
+    }
+
+    #[test]
+    fn test_needs_notification_num_added_saturation() {
+        let mem = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let qsize = 16;
+        let vq = MockSplitQueue::new(mem, qsize);
+        let mut q: Queue = vq.create_queue().unwrap();
+
+        q.set_event_idx(true);
+        q.num_added = u32::MAX;
+        q.add_used(mem, 0, 64).unwrap();
+        assert_eq!(q.num_added, u32::MAX);
+
+        assert!(q.needs_notification(mem).unwrap());
+        assert_eq!(q.num_added, 0);
+    }
+
+    #[test]
+    fn test_needs_notification_error_preserves_num_added() {
+        let mem = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let qsize = 16;
+        let vq = MockSplitQueue::new(mem, qsize);
+        let used_event_addr = vq.avail_addr().unchecked_add(4 + qsize as u64 * 2);
+        mem.write_obj::<u16>(u16::to_le(0), used_event_addr)
+            .unwrap();
+
+        let mut q: Queue = vq.create_queue().unwrap();
+        q.set_event_idx(true);
+        q.add_used(mem, 0, 16).unwrap();
+
+        let saved_avail = q.avail_ring;
+        q.avail_ring = GuestAddress(0x20000);
+        assert!(q.needs_notification(mem).is_err());
+        assert_eq!(q.num_added, 1);
+
+        q.avail_ring = saved_avail;
+        assert!(q.needs_notification(mem).unwrap());
+        assert_eq!(q.num_added, 0);
     }
 
     #[test]
@@ -1476,7 +1576,7 @@ mod tests {
             next_avail: Wrapping(0),
             next_used: Wrapping(0),
             event_idx_enabled: false,
-            num_added: Wrapping(0),
+            num_added: 0,
             size: 0,
             ready: false,
             desc_table: GuestAddress(12837708984796196),

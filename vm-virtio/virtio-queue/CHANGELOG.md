@@ -6,6 +6,9 @@
 
 ## Fixed
 
+- Prevent `Queue::num_added` from wrapping around 16 bits in `Queue::needs_notification()`
+  when 65,536 or more used buffers are added without an intermediate check under
+  `VIRTIO_F_EVENT_IDX`.
 - [[#149](https://github.com/rust-vmm/rust-vmm/pull/149/)]: Account for the ring
   element size when computing `SplitQueueRing` addresses. `MockSplitQueue` no
   longer places the used ring inside the available ring, and the used ring's
