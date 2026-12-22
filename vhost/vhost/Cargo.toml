@@ -21,7 +21,11 @@ vhost-vsock = []
 vhost-kern = []
 vhost-vdpa = ["vhost-kern"]
 vhost-net = ["vhost-kern"]
-vhost-user = []
+# `vhost-user` needs `vm-memory/backend-mmap` for
+# `VhostUserMemoryRegion::mmap_region()`, which returns an `MmapRegion`.
+# Other features (e.g. `vhost-kern`) do not, so do not enable it
+# unconditionally for every consumer of this crate.
+vhost-user = ["vm-memory/backend-mmap"]
 vhost-user-frontend = ["vhost-user"]
 vhost-user-backend = ["vhost-user"]
 xen = ["vm-memory/xen"]
@@ -34,9 +38,12 @@ libc = "0.2.39"
 uuid = { version = "1.11.0", default-features = false, features=["v4", "fast-rng"] }
 
 vmm-sys-util = { workspace = true }
-vm-memory = { workspace = true, features=["backend-mmap"] }
+vm-memory = { workspace = true }
 
 [dev-dependencies]
+# Only the tests need an mmap-backed guest memory; downstream users
+# should not get `backend-mmap` forced on them through this crate.
+vm-memory = { workspace = true, features = ["backend-mmap"] }
 tempfile = "3.2.0"
 serial_test = "4.0"
 

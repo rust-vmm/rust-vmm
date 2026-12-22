@@ -1,5 +1,5 @@
 {
-  "coverage_score": 87.19,
+  "coverage_score": 87.59,
   "exclude_path": "",
   "crate_features": "vhost-vsock,vhost-kern,vhost-user-frontend,vhost-user-backend"
 }
