@@ -9,6 +9,13 @@
   caller passes in, so a caller that keeps the buffer does not allocate on every
   call.
 
+### Fixed
+
+- [[#170]](https://github.com/rust-vmm/rust-vmm/issues/170) Build the
+  docs.rs documentation for `x86_64`, `aarch64` and `riscv64`, so that
+  architecture-specific items are no longer missing from the rendered
+  documentation.
+
 ## v0.25.1
 
 ### Changed
