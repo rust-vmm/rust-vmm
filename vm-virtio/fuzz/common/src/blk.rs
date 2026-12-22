@@ -85,7 +85,7 @@ pub mod tests {
             },
             FuzzingDescriptor {
                 addr: REQ_STATUS_ADDR,
-                len: DESC_LEN as u32,
+                len: 1,
                 flags: VRING_DESC_F_WRITE as u16,
                 next: 0,
             },
