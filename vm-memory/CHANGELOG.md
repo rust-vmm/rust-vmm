@@ -7,6 +7,9 @@
 - \[[#132](https://github.com/rust-vmm/rust-vmm/pull/132)\] Add fast paths for
   guest-memory reads, writes, and range checks that fit within a single memory
   region.
+- \[[#158](https://github.com/rust-vmm/rust-vmm/pull/158)\] Speed up
+  `AtomicBitmap::get_and_reset()` for sparse bitmaps, the common case during
+  live migration.
 
 ## 0.18.0
 
