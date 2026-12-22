@@ -7,9 +7,10 @@ use vmm_sys_util::generate_fam_struct_impl;
 
 use super::bindings::*;
 
-// There is no constant in the kernel as far as the maximum number
-// of registers on RISC-V, but KVM_GET_REG_LIST usually returns around 160.
-const RISCV64_REGS_MAX: usize = 200;
+// There is no constant in the kernel for the maximum number of registers
+// on RISC-V. KVM_GET_REG_LIST usually returns around 160, but guests with
+// Vector, AIA, and SBI extensions expose more than 230 registers.
+const RISCV64_REGS_MAX: usize = 512;
 
 // Implement the FamStruct trait for kvm_reg_list.
 generate_fam_struct_impl!(kvm_reg_list, u64, reg, u64, n, RISCV64_REGS_MAX);
@@ -81,6 +82,14 @@ mod tests {
         wrapper2.as_mut_slice()[0] = 1;
         assert!(wrapper == wrapper2);
     }
+    #[test]
+    fn test_reg_list_above_200() {
+        // RVA23S64 guests with Vector, AIA, and SBI extensions exceed 200.
+        let wrapper = RegList::new(246).unwrap();
+        assert_eq!(wrapper.as_slice().len(), 246);
+        assert_eq!(wrapper.as_fam_struct_ref().len(), 246);
+    }
+
     #[test]
     fn test_kvm_irq_routing() {
         let wrapper = KvmIrqRouting::new(1).unwrap();
