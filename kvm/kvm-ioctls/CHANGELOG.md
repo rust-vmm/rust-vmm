@@ -8,6 +8,12 @@
   `VmFd::get_dirty_log_into`, which writes the dirty log into a buffer the
   caller passes in, so a caller that keeps the buffer does not allocate on every
   call.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `Cap::VmTypes`
+  for `KVM_CAP_VM_TYPES`.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `TdxExit` and
+  `VcpuExit::Tdx` on x86_64.
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added unsafe
+  `VmFd::encrypt_op_tdx` and `VcpuFd::encrypt_op_tdx` methods on x86_64.
 
 ## v0.25.1
 

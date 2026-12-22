@@ -9,6 +9,8 @@
   gained `arm_sea`, `snp_req_certs`, and `tdx` on all three architectures.
 - [[#215]](https://github.com/rust-vmm/rust-vmm/pull/215) Generated bindings
   now include computed macro constants (`--clang-macro-fallback`).
+- [[#198]](https://github.com/rust-vmm/rust-vmm/pull/198) Added `TdxCapabilities`
+  and `TdxInitVm` FAM wrappers on x86_64.
 
 ### Changed
 
