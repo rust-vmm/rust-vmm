@@ -37,8 +37,18 @@ const MMIO_VERSION: u32 = 2;
 // like the standard doesn't say anything regarding an actual VENDOR_ID value for MMIO devices.
 const VENDOR_ID: u32 = 0;
 
+fn is_queue_config_valid<Q: QueueT>(queue: &Q) -> bool {
+    let size = queue.size();
+    size > 0
+        && size <= queue.max_size()
+        && size.is_power_of_two()
+        && (queue.desc_table() & 0xf) == 0
+        && (queue.avail_ring() & 0x1) == 0
+        && (queue.used_ring() & 0x3) == 0
+}
+
 // Helper function that runs the provided closure to mutate the currently selected queue of
-// a `VirtioDevice`, provided the status check is successful.
+// a `VirtioDevice`, provided the status check is successful and the queue is not ready.
 // TODO: This function and its uses will likely have to be updated when we start offering
 // packed virtqueue support as well.
 fn update_queue_field<D, F, Q>(device: &mut D, f: F)
@@ -49,7 +59,11 @@ where
 {
     if device.check_device_status(status::FEATURES_OK, status::DRIVER_OK | status::FAILED) {
         if let Some(queue) = device.selected_queue_mut() {
-            f(queue);
+            if queue.ready() {
+                warn!("cannot update virtio queue while ready");
+            } else {
+                f(queue);
+            }
         } else {
             warn!("update invalid virtio queue");
         }
@@ -58,6 +72,51 @@ where
             "update virtio queue in invalid state 0x{:x}",
             device.device_status()
         );
+    }
+}
+
+fn write_queue_ready<D, Q>(device: &mut D, val: u32)
+where
+    D: WithDriverSelect + ?Sized + VirtioDevice<Q = Q>,
+    Q: QueueT,
+{
+    match val {
+        0 => {
+            if !device.check_device_status(status::FEATURES_OK, status::FAILED) {
+                warn!(
+                    "update virtio queue in invalid state 0x{:x}",
+                    device.device_status()
+                );
+                return;
+            }
+            if let Some(queue) = device.selected_queue_mut() {
+                queue.set_ready(false);
+            } else {
+                warn!("update invalid virtio queue");
+            }
+        }
+        1 => {
+            if !device.check_device_status(status::FEATURES_OK, status::DRIVER_OK | status::FAILED)
+            {
+                warn!(
+                    "update virtio queue in invalid state 0x{:x}",
+                    device.device_status()
+                );
+                return;
+            }
+            let Some(queue) = device.selected_queue_mut() else {
+                warn!("update invalid virtio queue");
+                return;
+            };
+            if is_queue_config_valid(queue) {
+                queue.set_ready(true);
+            } else {
+                warn!("cannot mark virtio queue ready with invalid configuration");
+            }
+        }
+        _ => {
+            warn!("invalid virtio queue ready value: 0x{:x}", val);
+        }
     }
 }
 
@@ -159,13 +218,21 @@ pub trait VirtioMmioDevice: WithDriverSelect {
                     }
                     VIRTIO_MMIO_DRIVER_FEATURES_SEL => self.set_driver_features_select(v),
 
-                    // TODO: add warnings or signal some sort of event (depending on how we end up
-                    // implementing logging and metrics) for values that do not actually fit the
-                    // data type specified by the virtio standard (we simply use `as` conversion
-                    // for now).
-                    VIRTIO_MMIO_QUEUE_SEL => self.set_queue_select(v as u16),
-                    VIRTIO_MMIO_QUEUE_NUM => update_queue_field(self, |q| q.set_size(v as u16)),
-                    VIRTIO_MMIO_QUEUE_READY => update_queue_field(self, |q| q.set_ready(v == 1)),
+                    VIRTIO_MMIO_QUEUE_SEL => match u16::try_from(v) {
+                        Ok(sel) => self.set_queue_select(sel),
+                        Err(_) => {
+                            warn!("invalid virtio queue select: 0x{:x}", v);
+                            self.set_queue_select(u16::MAX);
+                        }
+                    },
+                    VIRTIO_MMIO_QUEUE_NUM => update_queue_field(self, |q| match u16::try_from(v) {
+                        Ok(size) => q.set_size(size),
+                        Err(_) => {
+                            warn!("invalid virtio queue size: 0x{:x}", v);
+                            q.set_size(0);
+                        }
+                    }),
+                    VIRTIO_MMIO_QUEUE_READY => write_queue_ready(self, v),
                     VIRTIO_MMIO_QUEUE_NOTIFY => self.queue_notify(v),
                     VIRTIO_MMIO_INTERRUPT_ACK => {
                         if self.check_device_status(status::DRIVER_OK, 0) {
@@ -173,7 +240,10 @@ pub trait VirtioMmioDevice: WithDriverSelect {
                                 .fetch_and(!(v as u8), Ordering::SeqCst);
                         }
                     }
-                    VIRTIO_MMIO_STATUS => self.ack_device_status(v as u8),
+                    VIRTIO_MMIO_STATUS => match u8::try_from(v) {
+                        Ok(s) => self.ack_device_status(s),
+                        Err(_) => warn!("invalid virtio device status: 0x{:x}", v),
+                    },
                     VIRTIO_MMIO_QUEUE_DESC_LOW => {
                         update_queue_field(self, |q| q.set_desc_table_address(Some(v), None))
                     }
@@ -285,18 +355,7 @@ mod tests {
         d.write(0x38, &32u32.to_le_bytes());
         assert_eq!(d.cfg.queues[0].size(), 32);
 
-        // The queue in `Dummy` is not ready yet.
-        assert_eq!(mmio_read(&d, 0x44), 0);
-
-        // Let's mark the queue as ready.
-        d.write(0x44, &1u32.to_le_bytes());
-        assert_eq!(mmio_read(&d, 0x44), 1);
-
-        // Check the `queue_notify` method.
-        assert_eq!(d.last_queue_notify, 0);
-        d.write(0x50, &2u32.to_le_bytes());
-        assert_eq!(d.last_queue_notify, 2);
-
+        // Configure ring addresses before marking the queue ready (OASIS VIRTIO 4.2.3.2).
         assert_eq!(d.cfg.queues[0].desc_table(), 0);
         d.write(0x80, &16u32.to_le_bytes());
         assert_eq!(d.cfg.queues[0].desc_table(), 16);
@@ -314,6 +373,18 @@ mod tests {
         assert_eq!(d.cfg.queues[0].used_ring(), 4);
         d.write(0xa4, &2u32.to_le_bytes());
         assert_eq!(d.cfg.queues[0].used_ring(), (2 << 32) + 4);
+
+        // The queue in `Dummy` is not ready yet.
+        assert_eq!(mmio_read(&d, 0x44), 0);
+
+        // Let's mark the queue as ready.
+        d.write(0x44, &1u32.to_le_bytes());
+        assert_eq!(mmio_read(&d, 0x44), 1);
+
+        // Check the `queue_notify` method.
+        assert_eq!(d.last_queue_notify, 0);
+        d.write(0x50, &2u32.to_le_bytes());
+        assert_eq!(d.last_queue_notify, 2);
 
         // Let's select a non-existent queue.
         d.write(0x30, &1u32.to_le_bytes());
@@ -376,5 +447,99 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_mmio_queue_validation_and_lifecycle() {
+        use vm_memory::{GuestAddress, GuestMemoryMmap};
+
+        let mem = GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mut d = Dummy::new(2, 0, Vec::new());
+
+        d.write(0x70, &(status::ACKNOWLEDGE as u32).to_le_bytes());
+        d.write(
+            0x70,
+            &((status::ACKNOWLEDGE | status::DRIVER) as u32).to_le_bytes(),
+        );
+        d.write(
+            0x70,
+            &((status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK) as u32).to_le_bytes(),
+        );
+
+        // Misaligned QueueDescLow must be retained (not fall back to GPA 0x0) and QueueReady = 1
+        // must be rejected.
+        d.write(0x38, &8u32.to_le_bytes());
+        d.write(0x80, &0x1004u32.to_le_bytes());
+        d.write(0x90, &0x2000u32.to_le_bytes());
+        d.write(0xa0, &0x3000u32.to_le_bytes());
+        d.write(0x44, &1u32.to_le_bytes());
+        assert_eq!(d.cfg.queues[0].desc_table(), 0x1004);
+        assert!(!d.cfg.queues[0].ready());
+        assert_eq!(mmio_read(&d, 0x44), 0);
+        assert!(!d.cfg.queues[0].is_valid(&mem));
+
+        // Fix alignment and mark queue ready.
+        d.write(0x80, &0x1000u32.to_le_bytes());
+        d.write(0x44, &1u32.to_le_bytes());
+        assert!(d.cfg.queues[0].ready());
+        assert!(d.cfg.queues[0].is_valid(&mem));
+
+        // While QueueReady == 1 (before DRIVER_OK), QueueNum and ring addresses must not mutate.
+        d.write(0x38, &16u32.to_le_bytes());
+        d.write(0x80, &0x4000u32.to_le_bytes());
+        assert_eq!(d.cfg.queues[0].size(), 8);
+        assert_eq!(d.cfg.queues[0].desc_table(), 0x1000);
+
+        // Non-binary QueueReady values (e.g. 2) must be ignored rather than clearing ready.
+        d.write(0x44, &2u32.to_le_bytes());
+        assert!(d.cfg.queues[0].ready());
+
+        // Set DRIVER_OK; QueueReady = 0 must still be allowed to stop the queue.
+        d.write(
+            0x70,
+            &((status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK | status::DRIVER_OK)
+                as u32)
+                .to_le_bytes(),
+        );
+        d.write(0x44, &0u32.to_le_bytes());
+        assert!(!d.cfg.queues[0].ready());
+        assert_eq!(mmio_read(&d, 0x44), 0);
+
+        // Once DRIVER_OK is set, re-enabling or mutating the stopped queue must be rejected.
+        d.write(0x44, &1u32.to_le_bytes());
+        assert!(!d.cfg.queues[0].ready());
+        assert_eq!(mmio_read(&d, 0x44), 0);
+        d.write(0x38, &16u32.to_le_bytes());
+        assert_eq!(d.cfg.queues[0].size(), 8);
+    }
+
+    #[test]
+    fn test_mmio_32bit_upper_bits_not_truncated() {
+        let mut d = Dummy::new(2, 0, Vec::new());
+        d.write(0x70, &(status::ACKNOWLEDGE as u32).to_le_bytes());
+        d.write(
+            0x70,
+            &((status::ACKNOWLEDGE | status::DRIVER) as u32).to_le_bytes(),
+        );
+        d.write(
+            0x70,
+            &((status::ACKNOWLEDGE | status::DRIVER | status::FEATURES_OK) as u32).to_le_bytes(),
+        );
+
+        // QueueSel with upper bits set must not alias queue 0.
+        d.write(0x30, &0x0001_0000u32.to_le_bytes());
+        assert_eq!(mmio_read(&d, 0x34), 0);
+
+        // Select queue 0 again, write QueueNum with upper bits set -> must not become 16.
+        d.write(0x30, &0u32.to_le_bytes());
+        d.write(0x38, &0x0001_0010u32.to_le_bytes());
+        d.write(0x44, &1u32.to_le_bytes());
+        assert!(!d.cfg.queues[0].ready());
+
+        // Status write with upper bits set (0x100) must not truncate to 0 and reset the device.
+        let prev_status = d.cfg.device_status;
+        d.write(0x70, &0x0000_0100u32.to_le_bytes());
+        assert_eq!(d.reset_count, 0);
+        assert_eq!(d.cfg.device_status, prev_status);
     }
 }

@@ -163,6 +163,8 @@ pub trait QueueT: for<'a> QueueGuard<'a> {
     fn size(&self) -> u16;
 
     /// Configure the queue size for the virtio queue.
+    ///
+    /// Invalid values are retained as raw register state and rejected by [`QueueT::is_valid`].
     fn set_size(&mut self, size: u16);
 
     /// Check whether the queue is ready to be processed.
@@ -173,20 +175,23 @@ pub trait QueueT: for<'a> QueueGuard<'a> {
 
     /// Set the descriptor table address for the queue.
     ///
-    /// The descriptor table address is 64-bit, the corresponding part will be updated if 'low'
-    /// and/or `high` is `Some` and valid.
+    /// The descriptor table address is 64-bit; the corresponding part is updated when `low`
+    /// and/or `high` is `Some`. Invalid/unaligned addresses are retained and rejected by
+    /// [`QueueT::is_valid`].
     fn set_desc_table_address(&mut self, low: Option<u32>, high: Option<u32>);
 
     /// Set the available ring address for the queue.
     ///
-    /// The available ring address is 64-bit, the corresponding part will be updated if 'low'
-    /// and/or `high` is `Some` and valid.
+    /// The available ring address is 64-bit; the corresponding part is updated when `low`
+    /// and/or `high` is `Some`. Invalid/unaligned addresses are retained and rejected by
+    /// [`QueueT::is_valid`].
     fn set_avail_ring_address(&mut self, low: Option<u32>, high: Option<u32>);
 
     /// Set the used ring address for the queue.
     ///
-    /// The used ring address is 64-bit, the corresponding part will be updated if 'low'
-    /// and/or `high` is `Some` and valid.
+    /// The used ring address is 64-bit; the corresponding part is updated when `low`
+    /// and/or `high` is `Some`. Invalid/unaligned addresses are retained and rejected by
+    /// [`QueueT::is_valid`].
     fn set_used_ring_address(&mut self, low: Option<u32>, high: Option<u32>);
 
     /// Enable/disable the VIRTIO_F_RING_EVENT_IDX feature for interrupt coalescing.

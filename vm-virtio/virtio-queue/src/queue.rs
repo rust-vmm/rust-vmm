@@ -190,6 +190,13 @@ impl Queue {
         }
     }
 
+    // Combine optional low/high 32-bit writes with an existing 64-bit guest address.
+    fn combine_address(current: GuestAddress, low: Option<u32>, high: Option<u32>) -> GuestAddress {
+        let low = low.unwrap_or(current.0 as u32) as u64;
+        let high = high.unwrap_or((current.0 >> 32) as u32) as u64;
+        GuestAddress((high << 32) | low)
+    }
+
     // Helper method that writes `val` to the `avail_event` field of the used ring, using
     // the provided ordering.
     fn set_avail_event<M: GuestMemory>(
@@ -313,6 +320,18 @@ impl QueueT for Queue {
         if !self.ready {
             error!("attempt to use virtio queue that is not marked ready");
             false
+        } else if self.size == 0 || self.size > self.max_size || !self.size.is_power_of_two() {
+            error!("virtio queue has invalid size: {}", self.size);
+            false
+        } else if desc_table.mask(0xf) != 0 {
+            error!("virtio queue descriptor table breaks alignment constraints");
+            false
+        } else if avail_ring.mask(0x1) != 0 {
+            error!("virtio queue available ring breaks alignment constraints");
+            false
+        } else if used_ring.mask(0x3) != 0 {
+            error!("virtio queue used ring breaks alignment constraints");
+            false
         } else if !mem.check_range(desc_table, desc_table_size as usize, Permissions::Read) {
             error!(
                 "virtio queue descriptor table is not accessible: start:0x{:08x} size:0x{:08x}",
@@ -364,9 +383,10 @@ impl QueueT for Queue {
     }
 
     fn set_size(&mut self, size: u16) {
-        if self.try_set_size(size).is_err() {
+        if size == 0 || size > self.max_size() || !size.is_power_of_two() {
             error!("virtio queue with invalid size: {}", size);
         }
+        self.size = size;
     }
 
     fn ready(&self) -> bool {
@@ -378,33 +398,27 @@ impl QueueT for Queue {
     }
 
     fn set_desc_table_address(&mut self, low: Option<u32>, high: Option<u32>) {
-        let low = low.unwrap_or(self.desc_table.0 as u32) as u64;
-        let high = high.unwrap_or((self.desc_table.0 >> 32) as u32) as u64;
-
-        let desc_table = GuestAddress((high << 32) | low);
-        if self.try_set_desc_table_address(desc_table).is_err() {
+        let desc_table = Self::combine_address(self.desc_table, low, high);
+        if desc_table.mask(0xf) != 0 {
             error!("virtio queue descriptor table breaks alignment constraints");
         }
+        self.desc_table = desc_table;
     }
 
     fn set_avail_ring_address(&mut self, low: Option<u32>, high: Option<u32>) {
-        let low = low.unwrap_or(self.avail_ring.0 as u32) as u64;
-        let high = high.unwrap_or((self.avail_ring.0 >> 32) as u32) as u64;
-
-        let avail_ring = GuestAddress((high << 32) | low);
-        if self.try_set_avail_ring_address(avail_ring).is_err() {
+        let avail_ring = Self::combine_address(self.avail_ring, low, high);
+        if avail_ring.mask(0x1) != 0 {
             error!("virtio queue available ring breaks alignment constraints");
         }
+        self.avail_ring = avail_ring;
     }
 
     fn set_used_ring_address(&mut self, low: Option<u32>, high: Option<u32>) {
-        let low = low.unwrap_or(self.used_ring.0 as u32) as u64;
-        let high = high.unwrap_or((self.used_ring.0 >> 32) as u32) as u64;
-
-        let used_ring = GuestAddress((high << 32) | low);
-        if self.try_set_used_ring_address(used_ring).is_err() {
+        let used_ring = Self::combine_address(self.used_ring, low, high);
+        if used_ring.mask(0x3) != 0 {
             error!("virtio queue used ring breaks alignment constraints");
         }
+        self.used_ring = used_ring;
     }
 
     fn set_event_idx(&mut self, enabled: bool) {
@@ -794,26 +808,31 @@ mod tests {
         assert!(!q.is_valid(m));
         q.set_ready(true);
 
-        // shouldn't be allowed to set a size > max_size
+        // Invalid sizes are retained as raw register state and rejected by `is_valid`.
         q.set_size(q.max_size() << 1);
-        assert_eq!(q.size, q.max_size());
+        assert_eq!(q.size, q.max_size() << 1);
+        assert!(!q.is_valid(m));
 
         // or set the size to 0
         q.set_size(0);
-        assert_eq!(q.size, q.max_size());
+        assert_eq!(q.size, 0);
+        assert!(!q.is_valid(m));
 
         // or set a size which is not a power of 2
         q.set_size(11);
-        assert_eq!(q.size, q.max_size());
+        assert_eq!(q.size, 11);
+        assert!(!q.is_valid(m));
 
-        // but should be allowed to set a size if 0 < size <= max_size and size is a power of two
+        // but should be valid when 0 < size <= max_size and size is a power of two
         q.set_size(4);
         assert_eq!(q.size, 4);
-        q.size = q.max_size();
+        assert!(q.is_valid(m));
+        q.set_size(q.max_size());
 
-        // shouldn't be allowed to set an address that breaks the alignment constraint
+        // Misaligned addresses are retained as raw register state and rejected by `is_valid`.
         q.set_desc_table_address(Some(0xf), None);
-        assert_eq!(q.desc_table.0, vq.desc_table_addr().0);
+        assert_eq!(q.desc_table.0, 0xf);
+        assert!(!q.is_valid(m));
         // should be allowed to set an aligned out of bounds address
         q.set_desc_table_address(Some(0xffff_fff0), None);
         assert_eq!(q.desc_table.0, 0xffff_fff0);
@@ -826,9 +845,10 @@ mod tests {
         let addr = vq.desc_table_addr().0;
         q.set_desc_table_address(Some(addr as u32), Some((addr >> 32) as u32));
 
-        // shouldn't be allowed to set an address that breaks the alignment constraint
+        // Misaligned available ring address is retained and rejected by `is_valid`.
         q.set_avail_ring_address(Some(0x1), None);
-        assert_eq!(q.avail_ring.0, vq.avail_addr().0);
+        assert_eq!(q.avail_ring.0, 0x1);
+        assert!(!q.is_valid(m));
         // should be allowed to set an aligned out of bounds address
         q.set_avail_ring_address(Some(0xffff_fffe), None);
         assert_eq!(q.avail_ring.0, 0xffff_fffe);
@@ -841,9 +861,10 @@ mod tests {
         let addr = vq.avail_addr().0;
         q.set_avail_ring_address(Some(addr as u32), Some((addr >> 32) as u32));
 
-        // shouldn't be allowed to set an address that breaks the alignment constraint
+        // Misaligned used ring address is retained and rejected by `is_valid`.
         q.set_used_ring_address(Some(0x3), None);
-        assert_eq!(q.used_ring.0, vq.used_addr().0);
+        assert_eq!(q.used_ring.0, 0x3);
+        assert!(!q.is_valid(m));
         // should be allowed to set an aligned out of bounds address
         q.set_used_ring_address(Some(0xffff_fffc), None);
         assert_eq!(q.used_ring.0, 0xffff_fffc);
@@ -855,6 +876,75 @@ mod tests {
         let addr = vq.used_addr().0;
         q.set_used_ring_address(Some(addr as u32), Some((addr >> 32) as u32));
         assert!(q.is_valid(m));
+    }
+
+    #[test]
+    fn test_misaligned_and_split_address_writes_retained() {
+        let m = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+
+        // A misaligned write on a freshly initialized queue must not silently retain GPA 0x0.
+        let mut q = Queue::new(16).unwrap();
+        q.set_desc_table_address(Some(0x1004), None);
+        q.set_avail_ring_address(Some(0x2000), None);
+        q.set_used_ring_address(Some(0x3000), None);
+        q.set_ready(true);
+        assert_eq!(q.desc_table(), 0x1004);
+        assert!(!q.is_valid(m));
+
+        let mut q = Queue::new(16).unwrap();
+        q.set_desc_table_address(Some(0x1000), None);
+        q.set_avail_ring_address(Some(0x2001), None);
+        q.set_used_ring_address(Some(0x3000), None);
+        q.set_ready(true);
+        assert_eq!(q.avail_ring(), 0x2001);
+        assert!(!q.is_valid(m));
+
+        let mut q = Queue::new(16).unwrap();
+        q.set_desc_table_address(Some(0x1000), None);
+        q.set_avail_ring_address(Some(0x2000), None);
+        q.set_used_ring_address(Some(0x3002), None);
+        q.set_ready(true);
+        assert_eq!(q.used_ring(), 0x3002);
+        assert!(!q.is_valid(m));
+
+        // Split 64-bit write: writing misaligned low then high must keep the combined 64-bit value
+        // rather than falling back to 0x1_0000_0000.
+        let mut q = Queue::new(16).unwrap();
+        q.set_desc_table_address(Some(0x1004), None);
+        q.set_desc_table_address(None, Some(0x1));
+        assert_eq!(q.desc_table(), 0x1_0000_1004);
+        q.set_avail_ring_address(Some(0x2000), None);
+        q.set_used_ring_address(Some(0x3000), None);
+        q.set_ready(true);
+        assert!(!q.is_valid(m));
+
+        // Fixing the low dword yields the expected aligned 64-bit address.
+        q.set_desc_table_address(Some(0x1000), None);
+        assert_eq!(q.desc_table(), 0x1_0000_1000);
+    }
+
+    #[test]
+    fn test_invalid_sizes_and_zero_size_safety() {
+        let m = &GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mut q = Queue::new(16).unwrap();
+        q.set_desc_table_address(Some(0x1000), None);
+        q.set_avail_ring_address(Some(0x2000), None);
+        q.set_used_ring_address(Some(0x3000), None);
+        q.set_ready(true);
+
+        for invalid_size in [0, 6, 32] {
+            q.set_size(invalid_size);
+            assert_eq!(q.size(), invalid_size);
+            assert!(!q.is_valid(m));
+        }
+
+        // Operations on a size-0 queue must return errors / empty without divide-by-zero panics.
+        q.set_size(0);
+        assert_eq!(
+            q.add_used(m, 0, 0).unwrap_err(),
+            Error::InvalidDescriptorIndex
+        );
+        assert!(q.iter(m).unwrap().next().is_none());
     }
 
     #[test]
