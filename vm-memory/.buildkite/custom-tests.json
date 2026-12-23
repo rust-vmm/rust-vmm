@@ -9,7 +9,7 @@
     },
     {
       "test_name": "check-windows-build",
-      "command": "cd {crate_path} && RUSTFLAGS=\"-D warnings\" cargo check --target x86_64-pc-windows-gnu --no-default-features --features backend-bitmap,backend-mmap,backend-atomic,iommu",
+      "command": "cd {crate_path} && RUSTFLAGS=\"-D warnings\" cargo check --target x86_64-pc-windows-gnu --no-default-features --features backend-bitmap,backend-mmap,backend-atomic,iommu,rawfd",
       "platform": [
         "x86_64"
       ],

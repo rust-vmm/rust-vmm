@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Module containing versions of the standard library's [`Read`](std::io::Read) and
 //! [`Write`](std::io::Write) traits compatible with volatile memory accesses.
+//!
+//! With the `rawfd` feature, the traits are also implemented for files and other I/O objects of
+//! the operating system. On unix they read and write through the file descriptor, on Windows
+//! through the handle.
 
 use crate::bitmap::BitmapSlice;
 use crate::volatile_memory::copy_slice_impl::{copy_from_volatile_slice, copy_to_volatile_slice};
@@ -11,8 +15,37 @@ use std::io::{Cursor, ErrorKind};
 #[cfg(feature = "rawfd")]
 use std::io::Stdout;
 
-#[cfg(feature = "rawfd")]
+#[cfg(all(feature = "rawfd", unix))]
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+
+#[cfg(all(feature = "rawfd", windows))]
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, RawHandle};
+
+#[cfg(all(feature = "rawfd", windows))]
+#[allow(non_snake_case)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn ReadFile(
+        hFile: RawHandle,                // HANDLE
+        lpBuffer: *mut libc::c_void,     // LPVOID
+        nNumberOfBytesToRead: u32,       // DWORD
+        lpNumberOfBytesRead: *mut u32,   // LPDWORD
+        lpOverlapped: *mut libc::c_void, // LPOVERLAPPED
+    ) -> u32; // BOOL
+
+    fn WriteFile(
+        hFile: RawHandle,                 // HANDLE
+        lpBuffer: *const libc::c_void,    // LPCVOID
+        nNumberOfBytesToWrite: u32,       // DWORD
+        lpNumberOfBytesWritten: *mut u32, // LPDWORD
+        lpOverlapped: *mut libc::c_void,  // LPOVERLAPPED
+    ) -> u32; // BOOL
+}
+
+#[cfg(all(feature = "rawfd", windows))]
+const ERROR_HANDLE_EOF: i32 = 38;
+#[cfg(all(feature = "rawfd", windows))]
+const ERROR_BROKEN_PIPE: i32 = 109;
 
 macro_rules! retry_eintr {
     ($io_call: expr) => {
@@ -131,13 +164,21 @@ pub trait WriteVolatile {
 
 macro_rules! impl_read_write_volatile_for_raw_fd {
     ($raw_fd_ty:ty) => {
+        impl_read_write_volatile_for_raw_fd!(
+            $raw_fd_ty,
+            as_fd,
+            read_volatile_raw_fd,
+            write_volatile_raw_fd
+        );
+    };
+    ($raw_fd_ty:ty, $as_raw:ident, $read_raw:ident, $write_raw:ident) => {
         #[cfg(feature = "rawfd")]
         impl ReadVolatile for $raw_fd_ty {
             fn read_volatile<B: BitmapSlice>(
                 &mut self,
                 buf: &mut VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                read_volatile_raw_fd(self.as_fd(), buf)
+                $read_raw(self.$as_raw(), buf)
             }
         }
 
@@ -147,7 +188,7 @@ macro_rules! impl_read_write_volatile_for_raw_fd {
                 &mut self,
                 buf: &mut VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                read_volatile_raw_fd(self.as_fd(), buf)
+                $read_raw(self.$as_raw(), buf)
             }
         }
 
@@ -157,7 +198,7 @@ macro_rules! impl_read_write_volatile_for_raw_fd {
                 &mut self,
                 buf: &mut VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                read_volatile_raw_fd(self.as_fd(), buf)
+                $read_raw(self.$as_raw(), buf)
             }
         }
 
@@ -167,7 +208,7 @@ macro_rules! impl_read_write_volatile_for_raw_fd {
                 &mut self,
                 buf: &VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                write_volatile_raw_fd(self.as_fd(), buf)
+                $write_raw(self.$as_raw(), buf)
             }
         }
 
@@ -177,7 +218,7 @@ macro_rules! impl_read_write_volatile_for_raw_fd {
                 &mut self,
                 buf: &VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                write_volatile_raw_fd(self.as_fd(), buf)
+                $write_raw(self.$as_raw(), buf)
             }
         }
 
@@ -187,13 +228,13 @@ macro_rules! impl_read_write_volatile_for_raw_fd {
                 &mut self,
                 buf: &VolatileSlice<B>,
             ) -> Result<usize, VolatileMemoryError> {
-                write_volatile_raw_fd(self.as_fd(), buf)
+                $write_raw(self.$as_raw(), buf)
             }
         }
     };
 }
 
-#[cfg(feature = "rawfd")]
+#[cfg(all(feature = "rawfd", unix))]
 impl WriteVolatile for Stdout {
     fn write_volatile<B: BitmapSlice>(
         &mut self,
@@ -203,7 +244,7 @@ impl WriteVolatile for Stdout {
     }
 }
 
-#[cfg(feature = "rawfd")]
+#[cfg(all(feature = "rawfd", unix))]
 impl WriteVolatile for &Stdout {
     fn write_volatile<B: BitmapSlice>(
         &mut self,
@@ -213,17 +254,50 @@ impl WriteVolatile for &Stdout {
     }
 }
 
+#[cfg(all(feature = "rawfd", windows))]
+impl WriteVolatile for Stdout {
+    fn write_volatile<B: BitmapSlice>(
+        &mut self,
+        buf: &VolatileSlice<B>,
+    ) -> Result<usize, VolatileMemoryError> {
+        write_volatile_raw_handle(self.as_handle(), buf)
+    }
+}
+
+#[cfg(all(feature = "rawfd", windows))]
+impl WriteVolatile for &Stdout {
+    fn write_volatile<B: BitmapSlice>(
+        &mut self,
+        buf: &VolatileSlice<B>,
+    ) -> Result<usize, VolatileMemoryError> {
+        write_volatile_raw_handle(self.as_handle(), buf)
+    }
+}
+
+#[cfg(unix)]
 impl_read_write_volatile_for_raw_fd!(std::fs::File);
+#[cfg(unix)]
 impl_read_write_volatile_for_raw_fd!(std::net::TcpStream);
+#[cfg(unix)]
 impl_read_write_volatile_for_raw_fd!(std::os::unix::net::UnixStream);
+#[cfg(unix)]
 impl_read_write_volatile_for_raw_fd!(std::os::fd::OwnedFd);
+#[cfg(unix)]
 impl_read_write_volatile_for_raw_fd!(std::os::fd::BorrowedFd<'_>);
+
+#[cfg(windows)]
+impl_read_write_volatile_for_raw_fd!(
+    std::fs::File,
+    as_handle,
+    read_volatile_raw_handle,
+    write_volatile_raw_handle
+);
 
 /// Tries to do a single `read` syscall on the provided file descriptor, storing the data raed in
 /// the given [`VolatileSlice`].
 ///
 /// Returns the numbers of bytes read.
-#[cfg(feature = "rawfd")]
+#[cfg(all(feature = "rawfd", unix))]
 fn read_volatile_raw_fd(
     raw_fd: BorrowedFd<'_>,
     buf: &mut VolatileSlice<impl BitmapSlice>,
@@ -254,7 +328,7 @@ fn read_volatile_raw_fd(
 /// data stored in the given [`VolatileSlice`].
 ///
 /// Returns the numbers of bytes written.
-#[cfg(feature = "rawfd")]
+#[cfg(all(feature = "rawfd", unix))]
 fn write_volatile_raw_fd(
     raw_fd: BorrowedFd<'_>,
     buf: &VolatileSlice<impl BitmapSlice>,
@@ -273,6 +347,99 @@ fn write_volatile_raw_fd(
         Err(VolatileMemoryError::IOError(std::io::Error::last_os_error()))
     } else {
         Ok(bytes_written.try_into().unwrap())
+    }
+}
+
+/// Tries to do a single `ReadFile` call on the provided handle, storing the data read in the
+/// given [`VolatileSlice`].
+///
+/// The handle must be open for synchronous I/O, as [`std::fs::File::open`] opens it: the read
+/// starts at the file pointer and advances it, as `read` does on unix. A buffer longer than
+/// `u32::MAX` bytes is read in part, as `ReadFile` takes a 32-bit length. The end of a file and
+/// a pipe whose write end is closed both read as 0 bytes.
+///
+/// Returns the numbers of bytes read.
+#[cfg(all(feature = "rawfd", windows))]
+fn read_volatile_raw_handle(
+    handle: BorrowedHandle<'_>,
+    buf: &mut VolatileSlice<impl BitmapSlice>,
+) -> Result<usize, VolatileMemoryError> {
+    let guard = buf.ptr_guard_mut();
+
+    let dst = guard.as_ptr().cast::<libc::c_void>();
+    let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    let mut bytes_read = 0u32;
+
+    // SAFETY: Rust's I/O safety invariants ensure that BorrowedHandle contains a valid handle.
+    // The memory pointed to by `dst` is valid for writes of length `buf.len() >= len` by the
+    // invariants upheld by the constructor of `VolatileSlice`, and `bytes_read` outlives the
+    // call. With a null `lpOverlapped`, `ReadFile` returns once the read has completed.
+    let ret = unsafe {
+        ReadFile(
+            handle.as_raw_handle(),
+            dst,
+            len,
+            &mut bytes_read,
+            std::ptr::null_mut(),
+        )
+    };
+
+    if ret == 0 {
+        let err = std::io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(ERROR_HANDLE_EOF | ERROR_BROKEN_PIPE)
+        ) {
+            return Ok(0);
+        }
+
+        // We don't know if a partial read might have happened, so mark everything as dirty
+        buf.bitmap().mark_dirty(0, buf.len());
+
+        Err(VolatileMemoryError::IOError(err))
+    } else {
+        let bytes_read = bytes_read as usize;
+        buf.bitmap().mark_dirty(0, bytes_read);
+        Ok(bytes_read)
+    }
+}
+
+/// Tries to do a single `WriteFile` call on the provided handle, attempting to write the data
+/// stored in the given [`VolatileSlice`].
+///
+/// The handle must be open for synchronous I/O, as for [`read_volatile_raw_handle`]. A buffer
+/// longer than `u32::MAX` bytes is written in part.
+///
+/// Returns the numbers of bytes written.
+#[cfg(all(feature = "rawfd", windows))]
+fn write_volatile_raw_handle(
+    handle: BorrowedHandle<'_>,
+    buf: &VolatileSlice<impl BitmapSlice>,
+) -> Result<usize, VolatileMemoryError> {
+    let guard = buf.ptr_guard();
+
+    let src = guard.as_ptr().cast::<libc::c_void>();
+    let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    let mut bytes_written = 0u32;
+
+    // SAFETY: Rust's I/O safety invariants ensure that BorrowedHandle contains a valid handle.
+    // The memory pointed to by `src` is valid for reads of length `buf.len() >= len` by the
+    // invariants upheld by the constructor of `VolatileSlice`, and `bytes_written` outlives the
+    // call. With a null `lpOverlapped`, `WriteFile` returns once the write has completed.
+    let ret = unsafe {
+        WriteFile(
+            handle.as_raw_handle(),
+            src,
+            len,
+            &mut bytes_written,
+            std::ptr::null_mut(),
+        )
+    };
+
+    if ret == 0 {
+        Err(VolatileMemoryError::IOError(std::io::Error::last_os_error()))
+    } else {
+        Ok(bytes_written as usize)
     }
 }
 
@@ -606,6 +773,115 @@ mod tests {
             #[cfg(all(feature = "rawfd", not(miri)))]
             write_5_bytes_to_file(input);
         }
+    }
+
+    // ---- Test the stream semantics of ReadVolatile and WriteVolatile for File ----
+    #[test]
+    #[cfg(all(feature = "rawfd", not(miri)))]
+    fn test_read_volatile_advances_file_position() {
+        let mut temp_file = TempFile::new().unwrap().into_file();
+        temp_file.write_all(&[1, 2, 3, 4, 5, 6]).unwrap();
+        temp_file.rewind().unwrap();
+
+        // Each read through &File starts where the previous one stopped.
+        let mut memory = vec![0u8; 4];
+        let mut file = &temp_file;
+        let mut read = |memory: &mut [u8]| {
+            <&std::fs::File as ReadVolatile>::read_volatile(
+                &mut file,
+                &mut VolatileSlice::from(memory),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(&mut memory), 4);
+        assert_eq!(memory, vec![1, 2, 3, 4]);
+        assert_eq!(read(&mut memory), 2);
+        assert_eq!(memory, vec![5, 6, 3, 4]);
+
+        // At the end of the file, a read returns 0 bytes.
+        assert_eq!(read(&mut memory), 0);
+        assert_eq!(temp_file.stream_position().unwrap(), 6);
+    }
+
+    #[test]
+    #[cfg(all(feature = "rawfd", not(miri)))]
+    fn test_write_volatile_advances_file_position() {
+        let mut temp_file = TempFile::new().unwrap().into_file();
+        let mut source = vec![1u8, 2, 3];
+
+        // Each write through &mut File starts where the previous one stopped.
+        let mut file = &mut temp_file;
+        <&mut std::fs::File as WriteVolatile>::write_all_volatile(
+            &mut file,
+            &VolatileSlice::from(source.as_mut_slice()),
+        )
+        .unwrap();
+        <&mut std::fs::File as WriteVolatile>::write_all_volatile(
+            &mut file,
+            &VolatileSlice::from(source.as_mut_slice()),
+        )
+        .unwrap();
+        assert_eq!(temp_file.stream_position().unwrap(), 6);
+
+        temp_file.rewind().unwrap();
+        let mut written = Vec::new();
+        temp_file.read_to_end(&mut written).unwrap();
+        assert_eq!(written, vec![1, 2, 3, 1, 2, 3]);
+    }
+
+    #[test]
+    #[cfg(all(feature = "rawfd", not(miri)))]
+    fn test_read_volatile_from_pipe() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        #[cfg(unix)]
+        let mut reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+        #[cfg(windows)]
+        let mut reader = std::fs::File::from(std::os::windows::io::OwnedHandle::from(reader));
+
+        writer.write_all(&[1, 2, 3]).unwrap();
+        drop(writer);
+
+        let mut memory = vec![0u8; 5];
+        assert_eq!(
+            reader
+                .read_volatile(&mut VolatileSlice::from(&mut memory[..]))
+                .unwrap(),
+            3
+        );
+        assert_eq!(memory, vec![1, 2, 3, 0, 0]);
+
+        // With the write end closed, a read returns 0 bytes, and read_exact fails.
+        assert_eq!(
+            reader
+                .read_volatile(&mut VolatileSlice::from(&mut memory[..]))
+                .unwrap(),
+            0
+        );
+        match reader
+            .read_exact_volatile(&mut VolatileSlice::from(&mut memory[..]))
+            .unwrap_err()
+        {
+            VolatileMemoryError::IOError(ioe) => assert_eq!(ioe.kind(), ErrorKind::UnexpectedEof),
+            err => panic!("{err:?}"),
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "rawfd", not(miri)))]
+    fn test_write_volatile_for_stdout() {
+        let mut empty: [u8; 0] = [];
+        assert_eq!(
+            std::io::stdout()
+                .write_volatile(&VolatileSlice::from(&mut empty[..]))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            (&std::io::stdout())
+                .write_volatile(&VolatileSlice::from(&mut empty[..]))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
