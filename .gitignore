@@ -11,3 +11,6 @@ kcov_output
 **/__pycache__/*
 /build
 /kcov_build
+/mshv/target
+/mshv/build
+/mshv/Cargo.lock
