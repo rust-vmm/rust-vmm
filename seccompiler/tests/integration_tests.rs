@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use seccompiler::SeccompCmpArgLen::*;
 use seccompiler::SeccompCmpOp::*;
 use seccompiler::{
-    apply_filter, sock_filter, BpfProgram, Error, SeccompAction, SeccompCondition as Cond,
-    SeccompFilter, SeccompRule,
+    apply_filter, apply_filter_with_listener, sock_filter, BpfProgram, Error, SeccompAction,
+    SeccompCondition as Cond, SeccompFilter, SeccompRule,
 };
 #[cfg(feature = "syscall-table")]
 use seccompiler::{SyscallTable, TargetArch};
@@ -816,4 +816,98 @@ fn test_syscall_table_public() {
         SyscallTable::new(TargetArch::riscv64).get_syscall_nr("close"),
         Some(57)
     );
+}
+
+#[test]
+fn test_apply_filter_with_listener() {
+    use std::os::unix::io::{AsRawFd, OwnedFd};
+    use std::sync::mpsc;
+
+    // Empty program: rejected without enabling seccomp.
+    assert_eq!(unsafe { libc::prctl(libc::PR_GET_SECCOMP) }, 0);
+    assert!(matches!(
+        apply_filter_with_listener(&Vec::new()).unwrap_err(),
+        Error::EmptyFilter
+    ));
+    assert_eq!(unsafe { libc::prctl(libc::PR_GET_SECCOMP) }, 0);
+
+    // Filters are per-thread and inherited by children, so install the filter in a
+    // worker thread and keep it alive while this thread drives the listener.
+    let (fd_tx, fd_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let worker = thread::spawn(move || {
+        // Empty rule chain ⇒ filter match_action (no dependency on per-rule actions).
+        let rules: BTreeMap<i64, Vec<SeccompRule>> =
+            [(libc::SYS_getpid, vec![])].into_iter().collect();
+
+        let filter = SeccompFilter::new(
+            rules,
+            SeccompAction::Allow,     // mismatch: everything else allowed
+            SeccompAction::UserNotif, // match: getpid → USER_NOTIF
+            ARCH.try_into().unwrap(),
+        )
+        .unwrap();
+        let prog: BpfProgram = filter.try_into().unwrap();
+
+        fd_tx
+            .send(apply_filter_with_listener(&prog).unwrap())
+            .unwrap();
+
+        // Trapped syscall: blocks until this thread answers the notification.
+        go_rx.recv().unwrap();
+        assert!(unsafe { libc::syscall(libc::SYS_getpid) } > 0);
+        done_tx.send(()).unwrap();
+
+        // Allowed syscall: must not generate a notification.
+        go_rx.recv().unwrap();
+        assert!(unsafe { libc::syscall(libc::SYS_getuid) } >= 0);
+        done_tx.send(()).unwrap();
+
+        // Stay alive until the test thread has checked for pending notifications.
+        go_rx.recv().unwrap();
+    });
+
+    let fd: OwnedFd = fd_rx.recv().unwrap();
+    let raw = fd.as_raw_fd();
+    assert!(raw >= 0, "listener fd must be non-negative, got {raw}");
+    assert!(
+        unsafe { libc::fcntl(raw, libc::F_GETFD) } >= 0,
+        "listener fd {raw} should be a valid open fd"
+    );
+
+    // getpid matches the rule, so it surfaces as a notification on the listener.
+    go_tx.send(()).unwrap();
+    let mut req: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::ioctl(raw, libc::SECCOMP_IOCTL_NOTIF_RECV, &mut req) },
+        0
+    );
+    assert_eq!(req.data.nr, libc::SYS_getpid as i32);
+    let mut resp = libc::seccomp_notif_resp {
+        id: req.id,
+        val: 0,
+        error: 0,
+        flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+    };
+    assert_eq!(
+        unsafe { libc::ioctl(raw, libc::SECCOMP_IOCTL_NOTIF_SEND, &mut resp) },
+        0
+    );
+    done_rx.recv().unwrap();
+
+    // getuid is allowed by the filter, so nothing gets queued on the listener.
+    go_tx.send(()).unwrap();
+    done_rx.recv().unwrap();
+    let mut pollfd = libc::pollfd {
+        fd: raw,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // The worker is still alive, so a notification would wake up the poll.
+    assert_eq!(unsafe { libc::poll(&mut pollfd, 1, 100) }, 0);
+    go_tx.send(()).unwrap();
+
+    worker.join().unwrap();
+    // OwnedFd closes on drop.
 }
