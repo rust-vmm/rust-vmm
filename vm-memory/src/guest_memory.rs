@@ -739,6 +739,12 @@ impl<T: GuestMemory + ?Sized> Bytes<GuestAddress> for T {
     }
 
     fn store<O: AtomicAccess>(&self, val: O, addr: GuestAddress, order: Ordering) -> Result<()> {
+        if let Some(memory) = self.physical_memory() {
+            if let Ok(slice) = memory.get_slice(addr, size_of::<O>()) {
+                return slice.store(val, 0, order).map_err(Into::into);
+            }
+        }
+
         // No need to check past the first iterator item: It either has the size of `O`, then there
         // can be no further items; or it does not, and then `VolatileSlice::store()` will fail.
         self.get_slices(addr, size_of::<O>(), Permissions::Write)?
@@ -749,6 +755,12 @@ impl<T: GuestMemory + ?Sized> Bytes<GuestAddress> for T {
     }
 
     fn load<O: AtomicAccess>(&self, addr: GuestAddress, order: Ordering) -> Result<O> {
+        if let Some(memory) = self.physical_memory() {
+            if let Ok(slice) = memory.get_slice(addr, size_of::<O>()) {
+                return slice.load(0, order).map_err(Into::into);
+            }
+        }
+
         // No need to check past the first iterator item: It either has the size of `O`, then there
         // can be no further items; or it does not, and then `VolatileSlice::store()` will fail.
         self.get_slices(addr, size_of::<O>(), Permissions::Read)?
@@ -1151,6 +1163,97 @@ mod tests {
         let bad_addr = addr.unchecked_add(0x1000);
 
         crate::bytes::tests::check_atomic_accesses(mem, addr, bad_addr);
+    }
+
+    // `load()` and `store()` as implemented without the single-region fast path.
+    #[cfg(feature = "backend-mmap")]
+    fn load_via_slices<O: AtomicAccess>(mem: &GuestMemoryMmap, addr: GuestAddress) -> Result<O> {
+        GuestMemory::get_slices(mem, addr, size_of::<O>(), Permissions::Read)?
+            .next()
+            .unwrap()?
+            .load(0, Ordering::Relaxed)
+            .map_err(Into::into)
+    }
+
+    #[cfg(feature = "backend-mmap")]
+    fn store_via_slices<O: AtomicAccess>(
+        mem: &GuestMemoryMmap,
+        val: O,
+        addr: GuestAddress,
+    ) -> Result<()> {
+        GuestMemory::get_slices(mem, addr, size_of::<O>(), Permissions::Write)?
+            .next()
+            .unwrap()?
+            .store(val, 0, Ordering::Relaxed)
+            .map_err(Into::into)
+    }
+
+    // Two adjacent regions, a hole, and a third region, filled with a pattern.
+    #[cfg(feature = "backend-mmap")]
+    fn single_region_test_memory() -> GuestMemoryMmap {
+        let starts = [0x0, 0x1000, 0x3000];
+        let mem = GuestMemoryMmap::from_ranges(&starts.map(|s| (GuestAddress(s), 0x1000))).unwrap();
+        let pattern: Vec<u8> = (0..0x1000).map(|i| (i % 251) as u8).collect();
+        for start in starts {
+            mem.write_slice(&pattern, GuestAddress(start)).unwrap();
+        }
+        mem
+    }
+
+    // `load()` and `store()` must give the same results, errors and memory contents as going
+    // through `get_slices()`, also for accesses that cross a region boundary, run into a hole,
+    // or lie outside of guest memory.
+    #[cfg(feature = "backend-mmap")]
+    fn check_single_region_atomics<O>(val: O)
+    where
+        O: AtomicAccess + std::fmt::Debug,
+    {
+        let addrs = [
+            0x0, 0x1, 0x7fe, 0xff0, 0xffc, 0xffe, 0xfff, 0x1000, 0x1001, 0x1ff8, 0x1ffe, 0x1fff,
+            0x2000, 0x2ffe, 0x3000, 0x3ffc, 0x3fff, 0x4000,
+        ];
+        for addr in addrs.into_iter().chain([u64::MAX - 1]).map(GuestAddress) {
+            let (mem, ref_mem) = (single_region_test_memory(), single_region_test_memory());
+
+            let res = mem.load::<O>(addr, Ordering::Relaxed);
+            let ref_res = load_via_slices::<O>(&ref_mem, addr);
+            assert_eq!(format!("{res:?}"), format!("{ref_res:?}"), "load {addr:?}");
+
+            let res = mem.store(val, addr, Ordering::Relaxed);
+            let ref_res = store_via_slices(&ref_mem, val, addr);
+            assert_eq!(format!("{res:?}"), format!("{ref_res:?}"), "store {addr:?}");
+            for (r, ref_r) in mem.iter().zip(ref_mem.iter()) {
+                let (mut a, mut b) = (vec![0u8; 0x1000], vec![0u8; 0x1000]);
+                mem.read_slice(&mut a, r.start_addr()).unwrap();
+                ref_mem.read_slice(&mut b, ref_r.start_addr()).unwrap();
+                assert_eq!(a, b, "memory after store {addr:?}");
+            }
+        }
+    }
+
+    #[cfg(feature = "backend-mmap")]
+    #[test]
+    fn test_single_region_atomics() {
+        check_single_region_atomics(0x5au8);
+        check_single_region_atomics(0x5a5au16);
+        check_single_region_atomics(0x5a5a_5a5au32);
+        check_single_region_atomics(0x5a5a_5a5a_5a5a_5a5au64);
+    }
+
+    // A `store()` through the single-region fast path must mark the page dirty.
+    #[cfg(all(feature = "backend-mmap", feature = "backend-bitmap"))]
+    #[test]
+    fn test_single_region_store_dirty_bitmap() {
+        use crate::bitmap::AtomicBitmap;
+        let ranges = [(GuestAddress(0x0), 0x4000), (GuestAddress(0x4000), 0x4000)];
+        let mem = crate::GuestMemoryMmap::<AtomicBitmap>::from_ranges(&ranges).unwrap();
+        for addr in [0x10, 0x1ffc, 0x3ff8, 0x7ffc].map(GuestAddress) {
+            let (region, offset) = mem.to_region_addr(addr).unwrap();
+            let offset = offset.raw_value() as usize;
+            assert!(!region.bitmap().dirty_at(offset), "{addr:?}");
+            mem.store(1u32, addr, Ordering::Relaxed).unwrap();
+            assert!(region.bitmap().dirty_at(offset), "{addr:?}");
+        }
     }
 
     #[cfg(feature = "backend-mmap")]
