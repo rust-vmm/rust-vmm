@@ -90,12 +90,19 @@ impl KernelLoader for BzImage {
     /// let himem_start = GuestAddress(0x0);
     /// let kernel_addr = GuestAddress(0x200000);
     /// let gm = GuestMemoryMmap::from_ranges(&[(GuestAddress(0x0), mem_size)]).unwrap();
-    /// let mut kernel_image = vec![];
-    /// kernel_image.extend_from_slice(include_bytes!("bzimage"));
+    /// # #[cfg(not(windows))]
+    /// # let kernel_image = include_bytes!("bzimage");
+    /// # #[cfg(windows)]
+    /// # let kernel_image = {
+    /// #     let mut image = vec![0; 6 * 512];
+    /// #     image[0x202..0x208].copy_from_slice(b"HdrS\x0f\x02");
+    /// #     image[0x211] = 1;
+    /// #     image
+    /// # };
     /// bzimage::BzImage::load(
     ///     &gm,
     ///     Some(kernel_addr),
-    ///     &mut Cursor::new(&kernel_image),
+    ///     &mut Cursor::new(kernel_image),
     ///     Some(himem_start),
     /// )
     /// .unwrap();
@@ -188,9 +195,7 @@ impl KernelLoader for BzImage {
 mod tests {
     use super::*;
 
-    use std::fs::File;
-    use std::io::{Cursor, Read};
-    use std::process::Command;
+    use std::io::Cursor;
     use vm_memory::{Address, GuestAddress};
     type GuestMemoryMmap = vm_memory::GuestMemoryMmap<()>;
 
@@ -200,22 +205,48 @@ mod tests {
         GuestMemoryMmap::from_ranges(&[(GuestAddress(0x0), (MEM_SIZE as usize))]).unwrap()
     }
 
-    fn download_resources() {
+    #[cfg(not(windows))]
+    fn make_bzimage() -> Vec<u8> {
         let command = "./.buildkite/download_resources.sh";
-        let status = Command::new(command).status().unwrap();
+        let status = std::process::Command::new(command).status().unwrap();
         if !status.success() {
             panic!("Cannot run build script");
         }
+        std::fs::read("src/loader/bzimage/bzimage").unwrap()
     }
 
+    #[cfg(windows)]
     fn make_bzimage() -> Vec<u8> {
-        download_resources();
-        let mut v = Vec::new();
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/loader/bzimage/bzimage");
-        let mut f = File::open(path).unwrap();
-        f.read_to_end(&mut v).unwrap();
+        // Mirror the Debian fixture's header and payload size without bash or dpkg-deb.
+        let header = bootparam::setup_header {
+            setup_sects: 4,
+            header: 0x5372_6448,
+            version: 0x20f,
+            loadflags: 1,
+            code32_start: 0x100000,
+            ..Default::default()
+        };
+        let mut image = vec![0; 5 * 512 + 0x6b5e40];
+        image[0x1f1..][..header.as_slice().len()].copy_from_slice(header.as_slice());
+        image
+    }
 
-        v
+    #[cfg(windows)]
+    #[test]
+    fn test_load_bzimage_from_cursor() {
+        let gm = create_guest_mem();
+        let mut image = make_bzimage();
+        const PAYLOAD: &[u8] = b"kernel payload";
+        let setup_size = (usize::from(image[0x1f1]) + 1) * 512;
+        image.truncate(setup_size);
+        image.extend_from_slice(PAYLOAD);
+
+        let addr = GuestAddress(0x200000);
+        BzImage::load(&gm, Some(addr), &mut Cursor::new(image), None).unwrap();
+
+        let mut loaded = [0; PAYLOAD.len()];
+        gm.read_slice(&mut loaded, addr).unwrap();
+        assert_eq!(&loaded, PAYLOAD);
     }
 
     #[allow(non_snake_case)]
@@ -298,13 +329,8 @@ mod tests {
     fn test_invalid_bzimage_underflow() {
         use crate::loader::Error as LoaderError;
 
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/loader/bzimage/fuzz_invalid_bzimage.bin"
-        );
-
         let gm = create_guest_mem();
-        let mut image = File::open(path).unwrap();
+        let mut image = Cursor::new(include_bytes!("fuzz_invalid_bzimage.bin"));
         let kernel_offset = GuestAddress(0x200000);
         let highmem_start_address = GuestAddress(0x0);
 
