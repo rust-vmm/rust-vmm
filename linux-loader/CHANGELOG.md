@@ -1,6 +1,8 @@
 # Upcoming Release
 
 ## Added
+- Support Windows hosts by enabling the `vm-memory` mmap backend without
+  its Unix-only `rawfd` feature. Use an in-memory cursor to load kernel images.
 - [[#122](https://github.com/rust-vmm/rust-vmm/pull/122)] Add ELF loading support for aarch64 and riscv64
 
 ## Changed
